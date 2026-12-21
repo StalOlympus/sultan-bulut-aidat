@@ -300,7 +300,7 @@ AS $$
       SELECT jsonb_agg(jsonb_build_object(
         'id', id, 'apartmentId', apartment_id, 'amount', amount,
         'paymentDate', payment_date, 'method', method, 'targetMonthKey', target_month_key,
-        'extraChargeId', extra_charge_id, 'allocations', allocations,
+        'extraChargeId', extra_charge_id,
         'payerName', payer_name, 'note', note, 'receiptBlobId', receipt_blob_id,
         'createdAt', created_at
       ) ORDER BY payment_date, created_at)
