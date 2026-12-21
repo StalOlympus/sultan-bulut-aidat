@@ -1,0 +1,19 @@
+{
+  "name": "Site Aidat ve Gider Takibi",
+  "short_name": "Site Aidat",
+  "description": "Kolay, şeffaf ve herkes için mobil uyumlu site aidat ve gider takip uygulaması.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F8F7F4",
+  "theme_color": "#0F4C5C",
+  "lang": "tr",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

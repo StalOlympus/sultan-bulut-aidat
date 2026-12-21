@@ -1,0 +1,278 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #F8F7F4;
+  --surface: #FFFFFF;
+  --surface-alt: #F8F7F4;
+  --ink: #182230;
+  --muted: #526071;
+  --border: #E2DFD7;
+  --accent: #0F4C5C;
+  --accent-dark: #0B3A46;
+  --paid: #15803D;
+  --partial: #B45309;
+  --unpaid: #B91C1C;
+}
+
+html {
+  font-size: 16px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  background-color: var(--bg);
+  color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.large-text {
+  font-size: 19.5px;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--ink);
+  min-height: 100dvh;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* Yaşlı dostu yüksek görünürlük odak halkası */
+*:focus-visible {
+  outline: 3px solid #0F4C5C;
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Mobil alt navigasyon güvenli alan */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* İsteğe bağlı Karanlık Tema (Yüksek kontrastlı, göz yormayan sıcak koyu palet) */
+html.dark {
+  color-scheme: dark;
+  --bg: #0F1722;
+  --surface: #182230;
+  --surface-alt: #111A26;
+  --ink: #F1F5F9;
+  --muted: #A3B1C2;
+  --border: #2A374A;
+  --accent: #14667A;
+  --accent-dark: #0F5263;
+}
+
+html.dark *:focus-visible {
+  outline-color: #5EEAD4;
+}
+
+html.dark body {
+  background-color: #0F1722;
+  color: #F1F5F9;
+}
+
+/* Ana zemin & alt yüzeyler */
+html.dark .bg-\[\#F8F7F4\] {
+  background-color: #0F1722;
+}
+
+/* Kartlar ve yarı saydam üst/alt barlar */
+html.dark .bg-white {
+  background-color: #182230;
+}
+
+html.dark .bg-white\/95 {
+  background-color: rgba(24, 34, 48, 0.96);
+}
+
+html.dark .bg-white\/98 {
+  background-color: rgba(24, 34, 48, 0.98);
+}
+
+/* Input ve kart içi kutucuklar daha derin yüzey olsun */
+html.dark input.bg-\[\#F8F7F4\],
+html.dark select.bg-\[\#F8F7F4\],
+html.dark textarea.bg-\[\#F8F7F4\],
+html.dark div.bg-white .bg-\[\#F8F7F4\],
+html.dark form.bg-white .bg-\[\#F8F7F4\],
+html.dark section.bg-white .bg-\[\#F8F7F4\] {
+  background-color: #111A26;
+}
+
+/* Hover yüzeyleri */
+html.dark .hover\:bg-\[\#EFECE5\]:hover,
+html.dark .hover\:bg-\[\#F8F7F4\]:hover {
+  background-color: #223042;
+}
+
+html.dark .hover\:bg-\[\#E2DFD7\]\/50:hover {
+  background-color: rgba(42, 55, 74, 0.7);
+}
+
+/* Çerçeveler */
+html.dark .border-\[\#E2DFD7\] {
+  border-color: #2A374A;
+}
+
+html.dark .border-\[\#D6D3C8\] {
+  border-color: #33445C;
+}
+
+html.dark .border-\[\#F0EDE6\] {
+  border-color: #223042;
+}
+
+/* Metin renkleri */
+html.dark .text-\[\#182230\] {
+  color: #F1F5F9;
+}
+
+html.dark .text-\[\#182230\]\/80 {
+  color: rgba(241, 245, 249, 0.86);
+}
+
+html.dark .text-\[\#526071\] {
+  color: #A3B1C2;
+}
+
+html.dark .hover\:text-\[\#182230\]:hover {
+  color: #FFFFFF;
+}
+
+/* Ana vurgu (Teal) */
+html.dark .bg-\[\#0F4C5C\] {
+  background-color: #14667A;
+}
+
+html.dark .hover\:bg-\[\#0B3A46\]:hover {
+  background-color: #197B92;
+}
+
+html.dark .border-\[\#0F4C5C\] {
+  border-color: #2DD4BF;
+}
+
+html.dark .border-\[\#0F4C5C\]\/30,
+html.dark .border-\[\#0F4C5C\]\/40,
+html.dark .border-\[\#0F4C5C\]\/50,
+html.dark .hover\:border-\[\#0F4C5C\]\/40:hover {
+  border-color: rgba(94, 234, 212, 0.4);
+}
+
+html.dark .text-\[\#0F4C5C\] {
+  color: #5EEAD4;
+}
+
+html.dark .bg-\[\#0F4C5C\]\/5,
+html.dark .bg-\[\#0F4C5C\]\/10,
+html.dark .bg-\[\#0F4C5C\]\/15 {
+  background-color: rgba(94, 234, 212, 0.14);
+}
+
+html.dark .hover\:bg-\[\#0F4C5C\]\/5:hover,
+html.dark .hover\:bg-\[\#0F4C5C\]\/10:hover,
+html.dark .hover\:bg-\[\#0F4C5C\]\/20:hover {
+  background-color: rgba(94, 234, 212, 0.22);
+}
+
+/* Durum metin ve yumuşak zemin renkleri (dolu rozetlerin beyaz metnine dokunmaz) */
+html.dark .text-\[\#15803D\] {
+  color: #4ADE80;
+}
+
+html.dark .bg-\[\#15803D\]\/10,
+html.dark .bg-\[\#15803D\]\/12 {
+  background-color: rgba(74, 222, 128, 0.16);
+}
+
+html.dark .hover\:bg-\[\#15803D\]\/20:hover {
+  background-color: rgba(74, 222, 128, 0.26);
+}
+
+html.dark .text-\[\#B45309\] {
+  color: #FBBF24;
+}
+
+html.dark .bg-\[\#B45309\]\/12 {
+  background-color: rgba(251, 191, 36, 0.16);
+}
+
+html.dark .text-\[\#B91C1C\],
+html.dark .hover\:text-\[\#B91C1C\]:hover {
+  color: #F87171;
+}
+
+html.dark .bg-\[\#B91C1C\]\/12 {
+  background-color: rgba(248, 113, 113, 0.18);
+}
+
+/* Tailwind yumuşak uyarı/etiket kutuları */
+html.dark .bg-amber-50,
+html.dark .bg-amber-50\/90 {
+  background-color: rgba(217, 119, 6, 0.14);
+}
+
+html.dark .bg-amber-100,
+html.dark .hover\:bg-amber-100:hover {
+  background-color: rgba(217, 119, 6, 0.24);
+}
+
+html.dark .border-amber-200,
+html.dark .border-amber-300 {
+  border-color: rgba(251, 191, 36, 0.4);
+}
+
+html.dark .text-amber-900,
+html.dark .text-amber-950 {
+  color: #FDE68A;
+}
+
+html.dark .text-amber-700 {
+  color: #FBBF24;
+}
+
+html.dark .bg-emerald-50 {
+  background-color: rgba(22, 163, 74, 0.16);
+}
+
+html.dark .bg-emerald-100 {
+  background-color: rgba(22, 163, 74, 0.24);
+}
+
+html.dark .border-emerald-200 {
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+html.dark .text-emerald-900,
+html.dark .text-emerald-950 {
+  color: #BBF7D0;
+}
+
+html.dark .bg-red-50,
+html.dark .hover\:bg-red-50:hover {
+  background-color: rgba(220, 38, 38, 0.18);
+}
+
+html.dark .border-red-200,
+html.dark .border-red-300 {
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+html.dark .bg-slate-100 {
+  background-color: #223042;
+}
+
+html.dark .text-slate-800 {
+  color: #E2E8F0;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #7D8DA1;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

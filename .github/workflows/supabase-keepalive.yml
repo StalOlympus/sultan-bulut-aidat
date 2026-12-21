@@ -1,0 +1,38 @@
+name: Supabase Uyanık Tut (Keep-Alive)
+
+on:
+  schedule:
+    # 5 günde bir ücretsiz Supabase projesinin 7 günlük uykuya geçmesini önler
+    - cron: '0 9 */5 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sağlık kontrolü isteği gönder
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "Supabase secrets henüz tanımlanmamış, atlanıyor."
+            exit 0
+          fi
+          case "$SUPABASE_ANON_KEY" in
+            eyJ*)
+              curl -sf -X POST "${SUPABASE_URL%/}/rest/v1/rpc/rpc_healthcheck" \
+                -H "apikey: ${SUPABASE_ANON_KEY}" \
+                -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+                -H "Content-Type: application/json" \
+                -d '{}'
+              ;;
+            *)
+              curl -sf -X POST "${SUPABASE_URL%/}/rest/v1/rpc/rpc_healthcheck" \
+                -H "apikey: ${SUPABASE_ANON_KEY}" \
+                -H "Content-Type: application/json" \
+                -d '{}'
+              ;;
+          esac
+          echo ""
+          echo "Supabase aktif."
