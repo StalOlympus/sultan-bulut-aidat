@@ -13,12 +13,25 @@ import {
   Payment,
   PendingReceipt,
 } from '../types';
-import { sortApartments } from './turkish';
+import { getCurrentMonthKey, monthKeyFromDate, shiftMonthKey, sortApartments } from './turkish';
 
 const EPS = 0.005;
 
 function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function buildContiguousMonths(startMonth: string, endMonth: string): string[] {
+  const result: string[] = [];
+  if (endMonth < startMonth) return result;
+  let cur = startMonth;
+  let guard = 0;
+  while (cur <= endMonth && guard < 240) {
+    result.push(cur);
+    cur = shiftMonthKey(cur, 1);
+    guard += 1;
+  }
+  return result;
 }
 
 export function calculateDuesState(
@@ -30,25 +43,20 @@ export function calculateDuesState(
   openingCashBalance: number,
   selectedMonthKey: string,
   defaultDuesAmount = 0,
-  extraCharges: ExtraCharge[] = []
+  extraCharges: ExtraCharge[] = [],
+  referenceMonthKey?: string
 ): CalculatedDuesState {
+  const todayMonthKey = referenceMonthKey || getCurrentMonthKey();
   const activeApartments = sortApartments(apartments.filter((a) => a.isActive));
   const activeExtras = [...extraCharges]
     .filter((ec) => ec.isActive !== false)
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.createdAt.localeCompare(b.createdAt));
 
-  // Tüm dönemleri kronolojik sırala
+  // Tüm kayıtlı dönemleri haritala
   const periodMap = new Map<string, MonthlyPeriod>();
   for (const p of periods) {
     periodMap.set(p.monthKey, p);
   }
-  const sortedPeriods = [...periodMap.values()].sort((a, b) =>
-    a.monthKey.localeCompare(b.monthKey)
-  );
-  const selectedPeriod = periodMap.get(selectedMonthKey);
-  const selectedMonthDueDefault = selectedPeriod
-    ? selectedPeriod.duesAmount
-    : defaultDuesAmount;
 
   // Onay bekleyen dekontları aidat / ekstra bazlı say
   const pendingByApt = new Map<string, number>();
@@ -72,7 +80,14 @@ export function calculateDuesState(
   const duesPaymentsByApt = new Map<string, Payment[]>();
   const extraPaidByKey = new Map<string, number>();
   let totalCollected = 0;
-  let monthCollected = 0;
+
+  const trackedMonthCandidates: string[] = [];
+  let maxMonthCandidate = todayMonthKey;
+
+  for (const p of periods) {
+    trackedMonthCandidates.push(p.monthKey);
+    if (p.monthKey > maxMonthCandidate) maxMonthCandidate = p.monthKey;
+  }
 
   for (const pay of payments) {
     const amt = round2(pay.amount);
@@ -85,18 +100,50 @@ export function calculateDuesState(
       continue;
     }
 
-    if (
-      pay.targetMonthKey === selectedMonthKey ||
-      (!pay.targetMonthKey && pay.paymentDate.startsWith(selectedMonthKey))
-    ) {
-      monthCollected = round2(monthCollected + amt);
+    const payMonth = pay.targetMonthKey || monthKeyFromDate(pay.paymentDate);
+    if (/^\d{4}-\d{2}$/.test(payMonth)) {
+      trackedMonthCandidates.push(payMonth);
+      if (payMonth > maxMonthCandidate) maxMonthCandidate = payMonth;
     }
+
     const list = duesPaymentsByApt.get(pay.apartmentId) || [];
     list.push(pay);
     duesPaymentsByApt.set(pay.apartmentId, list);
   }
 
-  // Ekstra ödemelerin özetleri
+  // Takip başlangıç ayı: SADECE gerçek dönem/ödeme verilerine göre belirlenir.
+  // selectedMonthKey geçmişe göz atarken takip başlangıcını ASLA geriye çekmez!
+  const trackingStartMonthKey =
+    trackedMonthCandidates.length > 0
+      ? trackedMonthCandidates.sort()[0]
+      : todayMonthKey;
+
+  const isBeforeTrackingStart = selectedMonthKey < trackingStartMonthKey;
+
+  if (!isBeforeTrackingStart && selectedMonthKey > maxMonthCandidate) {
+    maxMonthCandidate = selectedMonthKey;
+  }
+
+  // Kesintisiz aylık zaman çizelgesi (ara aylar ASLA atlanmaz)
+  const monthKeys = buildContiguousMonths(trackingStartMonthKey, maxMonthCandidate);
+  let lastKnownDues = Math.max(0, round2(defaultDuesAmount));
+  const timelinePeriods: MonthlyPeriod[] = monthKeys.map((mk) => {
+    const found = periodMap.get(mk);
+    if (found) {
+      lastKnownDues = Math.max(0, round2(found.duesAmount));
+      return { ...found, duesAmount: lastKnownDues };
+    }
+    return { monthKey: mk, duesAmount: lastKnownDues };
+  });
+
+  const selectedPeriod = timelinePeriods.find((p) => p.monthKey === selectedMonthKey);
+  const selectedMonthDueDefault = isBeforeTrackingStart
+    ? 0
+    : selectedPeriod
+    ? selectedPeriod.duesAmount
+    : Math.max(0, round2(defaultDuesAmount));
+
+  // Ekstra ödemelerin özetleri (tüm daireler ödeyince isCompleted = true)
   const extraSummaries: ExtraChargeSummary[] = activeExtras.map((ec) => {
     let totalExpected = 0;
     let ecCollected = 0;
@@ -130,6 +177,9 @@ export function calculateDuesState(
       };
     });
 
+    const isCompleted =
+      activeApartments.length > 0 && ecUnpaidCount === 0 && ecPartialCount === 0;
+
     return {
       extraCharge: ec,
       totalExpected,
@@ -137,9 +187,13 @@ export function calculateDuesState(
       paidCount: ecPaidCount,
       partialCount: ecPartialCount,
       unpaidCount: ecUnpaidCount,
+      isCompleted,
       apartments: aptStatuses,
     };
   });
+
+  // Henüz tamamlanmamış aktif ekstra ödemeler (daire özetinde/borcunda gösterilir)
+  const openExtraSummaries = extraSummaries.filter((es) => !es.isCompleted);
 
   // Her daire için aylık aidat bakiyelerini hesapla
   const apartmentSummaries: ApartmentDuesSummary[] = [];
@@ -147,12 +201,11 @@ export function calculateDuesState(
   let partialCount = 0;
   let unpaidCount = 0;
   let monthExpected = 0;
+  let monthCollected = 0;
 
-  const timelinePeriods: MonthlyPeriod[] = periodMap.has(selectedMonthKey)
-    ? sortedPeriods
-    : [...sortedPeriods, { monthKey: selectedMonthKey, duesAmount: selectedMonthDueDefault }].sort(
-        (a, b) => a.monthKey.localeCompare(b.monthKey)
-      );
+  // Gelecek aya göz atarken henüz gelmemiş aylar geçmiş borç sayılmaz
+  const debtCutoffMonth =
+    selectedMonthKey < todayMonthKey ? selectedMonthKey : todayMonthKey;
 
   for (const apt of activeApartments) {
     const dueByMonth = new Map<string, number>();
@@ -169,7 +222,7 @@ export function calculateDuesState(
       return a.createdAt.localeCompare(b.createdAt);
     });
 
-    // 1. Aşama: Hedef ayı belirtilmiş ödemeler
+    // 1. Aşama: Hedef ayı belirtilmiş ödemeler (kesintisiz çizelgede her ay zaten mevcut!)
     const targetedLeftovers: number[] = [];
     const generalPayments: number[] = [];
 
@@ -224,25 +277,44 @@ export function calculateDuesState(
       };
     });
 
-    const selectedBreakdown = monthlyBreakdown.find((b) => b.monthKey === selectedMonthKey) || {
-      monthKey: selectedMonthKey,
-      dueAmount: selectedMonthDueDefault,
-      paidAmount: 0,
-      remainingAmount: selectedMonthDueDefault,
-      status: selectedMonthDueDefault <= EPS ? 'paid' : 'unpaid',
-    };
+    const selectedBreakdown: ApartmentMonthBreakdown = isBeforeTrackingStart
+      ? {
+          monthKey: selectedMonthKey,
+          dueAmount: 0,
+          paidAmount: 0,
+          remainingAmount: 0,
+          status: 'paid',
+        }
+      : monthlyBreakdown.find((b) => b.monthKey === selectedMonthKey) || {
+          monthKey: selectedMonthKey,
+          dueAmount: selectedMonthDueDefault,
+          paidAmount: 0,
+          remainingAmount: selectedMonthDueDefault,
+          status: selectedMonthDueDefault <= EPS ? 'paid' : 'unpaid',
+        };
 
+    // Seçili aya (ve en fazla bugüne) kadar toplam borç ve ödenmemiş ay sayısı
     let totalDebtUpToMonth = 0;
     let unpaidMonthsCount = 0;
+    let futureAppliedFromSelected = 0;
+
     for (const b of monthlyBreakdown) {
-      if (b.monthKey <= selectedMonthKey) {
+      if (!isBeforeTrackingStart && b.monthKey <= debtCutoffMonth) {
         totalDebtUpToMonth = round2(totalDebtUpToMonth + b.remainingAmount);
         if (b.remainingAmount > EPS) unpaidMonthsCount += 1;
       }
+      if (!isBeforeTrackingStart && b.monthKey > selectedMonthKey) {
+        futureAppliedFromSelected = round2(futureAppliedFromSelected + b.paidAmount);
+      }
     }
 
-    // Dairenin ekstra ödeme kırılımı
-    const extraBreakdown: ApartmentExtraBreakdown[] = extraSummaries.map((es) => {
+    // Seçili ay sonrası için peşin/fazla bakiye = gelecek aylara uygulanmış ödeme + artan havuz
+    const advanceCredit = isBeforeTrackingStart
+      ? 0
+      : round2(futureAppliedFromSelected + (fifoPool > EPS ? fifoPool : 0));
+
+    // Dairenin henüz tamamlanmamış ekstra ödeme kırılımı
+    const extraBreakdown: ApartmentExtraBreakdown[] = openExtraSummaries.map((es) => {
       const found = es.apartments.find((x) => x.apartment.id === apt.id);
       return {
         extraChargeId: es.extraCharge.id,
@@ -258,10 +330,13 @@ export function calculateDuesState(
       extraBreakdown.reduce((sum, x) => sum + x.remainingAmount, 0)
     );
 
-    monthExpected = round2(monthExpected + selectedBreakdown.dueAmount);
-    if (selectedBreakdown.status === 'paid') paidCount += 1;
-    else if (selectedBreakdown.status === 'partial') partialCount += 1;
-    else unpaidCount += 1;
+    if (!isBeforeTrackingStart) {
+      monthExpected = round2(monthExpected + selectedBreakdown.dueAmount);
+      monthCollected = round2(monthCollected + selectedBreakdown.paidAmount);
+      if (selectedBreakdown.status === 'paid') paidCount += 1;
+      else if (selectedBreakdown.status === 'partial') partialCount += 1;
+      else unpaidCount += 1;
+    }
 
     const pendingCount = pendingByApt.get(apt.id) || 0;
     apartmentSummaries.push({
@@ -274,7 +349,7 @@ export function calculateDuesState(
       pendingCount,
       totalDebtUpToMonth,
       unpaidMonthsCount,
-      advanceCredit: fifoPool > EPS ? fifoPool : 0,
+      advanceCredit,
       monthlyBreakdown,
       extraDebtTotal,
       extraBreakdown,
@@ -308,6 +383,8 @@ export function calculateDuesState(
 
   return {
     selectedMonthKey,
+    trackingStartMonthKey,
+    isBeforeTrackingStart,
     apartmentSummaries,
     extraSummaries,
     cash: {

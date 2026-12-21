@@ -28,7 +28,7 @@ import {
   ExpenseTemplate,
   SessionRole,
 } from '../types';
-import { formatDateTR, formatMonthLabel, formatTRY, getTodayISO } from '../lib/turkish';
+import { formatDateTR, formatMonthLabel, formatTRY, getCurrentMonthKey, getTodayISO } from '../lib/turkish';
 import { compressImageFile } from '../lib/imageCompress';
 
 interface ExpensesTabProps {
@@ -36,6 +36,7 @@ interface ExpensesTabProps {
   calc: CalculatedDuesState;
   expenses: Expense[];
   templates: ExpenseTemplate[];
+  onGoToCurrentMonth: () => void;
   onChangeMonth: (delta: number) => void;
   onViewInvoice: (blobId: string, title: string) => void;
   onTogglePaid: (expenseId: string) => Promise<void>;
@@ -93,6 +94,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
   calc,
   expenses,
   templates,
+  onGoToCurrentMonth,
   onChangeMonth,
   onViewInvoice,
   onTogglePaid,
@@ -258,6 +260,15 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
           <div className="text-xs font-medium text-[#526071]">
             Sabit giderler her ay otomatik yenilenir; gerekirse tutarı düzenleyebilirsiniz.
           </div>
+          {calc.selectedMonthKey !== getCurrentMonthKey() && (
+            <button
+              type="button"
+              onClick={onGoToCurrentMonth}
+              className="mt-1 inline-flex items-center rounded-full bg-[#0F4C5C]/10 px-2.5 py-0.5 text-[11px] font-bold text-[#0F4C5C] hover:bg-[#0F4C5C]/20"
+            >
+              Bugüne Dön
+            </button>
+          )}
         </div>
         <button
           type="button"

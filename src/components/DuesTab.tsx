@@ -31,6 +31,7 @@ import {
   formatMonthLabel,
   formatShortMonthLabel,
   formatTRY,
+  getCurrentMonthKey,
   getTodayISO,
 } from '../lib/turkish';
 
@@ -42,6 +43,7 @@ interface DuesTabProps {
   extraCharges: ExtraCharge[];
   pinnedApartmentId: string | null;
   onPinApartment: (id: string | null) => void;
+  onGoToCurrentMonth: () => void;
   onChangeMonth: (delta: number) => void;
   onGoToUpload: (apartmentId: string, extraChargeId?: string | null) => void;
   onCopyText: (text: string, label: string) => void;
@@ -88,6 +90,7 @@ export const DuesTab: React.FC<DuesTabProps> = ({
   extraCharges,
   pinnedApartmentId,
   onPinApartment,
+  onGoToCurrentMonth,
   onChangeMonth,
   onGoToUpload,
   onCopyText,
@@ -100,6 +103,7 @@ export const DuesTab: React.FC<DuesTabProps> = ({
 }) => {
   const [section, setSection] = useState<'monthly' | 'extra'>('monthly');
   const [selectedExtraId, setSelectedExtraId] = useState<string>('');
+  const [showCompletedExtras, setShowCompletedExtras] = useState(false);
   const [blockFilter, setBlockFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unpaid' | 'paid'>('all');
   const [selectedSummary, setSelectedSummary] = useState<ApartmentDuesSummary | null>(null);
@@ -133,7 +137,15 @@ export const DuesTab: React.FC<DuesTabProps> = ({
   const [ecNote, setEcNote] = useState('');
   const [savingEc, setSavingEc] = useState(false);
 
-  const activeExtraSummaries = calc.extraSummaries;
+  const openExtraSummaries = useMemo(
+    () => calc.extraSummaries.filter((es) => !es.isCompleted),
+    [calc.extraSummaries]
+  );
+  const completedExtraSummaries = useMemo(
+    () => calc.extraSummaries.filter((es) => es.isCompleted),
+    [calc.extraSummaries]
+  );
+  const activeExtraSummaries = openExtraSummaries;
   const activeExtraSummary = useMemo(() => {
     if (activeExtraSummaries.length === 0) return null;
     return (
@@ -141,6 +153,8 @@ export const DuesTab: React.FC<DuesTabProps> = ({
       activeExtraSummaries[0]
     );
   }, [activeExtraSummaries, selectedExtraId]);
+  const currentCalendarMonth = getCurrentMonthKey();
+  const isNotCurrentMonth = calc.selectedMonthKey !== currentCalendarMonth;
 
   const blocks = useMemo(() => {
     const set = new Set<string>();
@@ -187,7 +201,7 @@ export const DuesTab: React.FC<DuesTabProps> = ({
       : settings.defaultDuesAmount;
     setSplitDuesAmount(String(duesRem));
     const map: Record<string, string> = {};
-    for (const es of calc.extraSummaries) {
+    for (const es of openExtraSummaries) {
       const found = es.apartments.find((a) => a.apartment.id === aptId);
       map[es.extraCharge.id] = String(
         found && found.remainingAmount > 0 ? found.remainingAmount : 0
@@ -266,7 +280,7 @@ export const DuesTab: React.FC<DuesTabProps> = ({
             note: payNote.trim() || 'Birleşik ödeme (Aidat)',
           });
         }
-        for (const es of calc.extraSummaries) {
+        for (const es of openExtraSummaries) {
           const eAmt = Number((splitExtraAmounts[es.extraCharge.id] || '').replace(',', '.'));
           if (Number.isFinite(eAmt) && eAmt > 0) {
             batch.push({
@@ -409,11 +423,26 @@ export const DuesTab: React.FC<DuesTabProps> = ({
                 {formatMonthLabel(calc.selectedMonthKey)}
               </div>
               <div className="text-xs font-medium text-[#526071]">
-                Aylık Sabit Aidat:{' '}
-                <strong className="text-[#0F4C5C] tabular-nums">
-                  {formatTRY(calc.apartmentSummaries[0]?.dueAmount ?? settings.defaultDuesAmount)}
-                </strong>
+                {calc.isBeforeTrackingStart ? (
+                  <span>Takip başlangıcı öncesi</span>
+                ) : (
+                  <>
+                    Aylık Sabit Aidat:{' '}
+                    <strong className="text-[#0F4C5C] tabular-nums">
+                      {formatTRY(calc.apartmentSummaries[0]?.dueAmount ?? settings.defaultDuesAmount)}
+                    </strong>
+                  </>
+                )}
               </div>
+              {isNotCurrentMonth && (
+                <button
+                  type="button"
+                  onClick={onGoToCurrentMonth}
+                  className="mt-1 inline-flex items-center rounded-full bg-[#0F4C5C]/10 px-2.5 py-0.5 text-[11px] font-bold text-[#0F4C5C] hover:bg-[#0F4C5C]/20"
+                >
+                  Bugüne Dön
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -609,7 +638,25 @@ export const DuesTab: React.FC<DuesTabProps> = ({
 
           {/* Daire Listesi */}
           <div className="space-y-2.5">
-            {filteredList.length === 0 ? (
+            {calc.isBeforeTrackingStart ? (
+              <div className="rounded-2xl border border-[#E2DFD7] bg-white p-6 text-center space-y-2">
+                <div className="text-base font-extrabold text-[#182230]">
+                  Bu ay için aidat kaydı yok
+                </div>
+                <p className="text-sm text-[#526071]">
+                  Aidat takibi{' '}
+                  <strong>{formatMonthLabel(calc.trackingStartMonthKey)}</strong> döneminde
+                  başladı. Önceki aylarda borç gösterilmez ve ödemeler geçmişe kaymaz.
+                </p>
+                <button
+                  type="button"
+                  onClick={onGoToCurrentMonth}
+                  className="mt-1 inline-flex min-h-[44px] items-center rounded-xl bg-[#0F4C5C] px-4 text-xs font-extrabold text-white"
+                >
+                  Bu Aya Dön ({formatMonthLabel(currentCalendarMonth)})
+                </button>
+              </div>
+            ) : filteredList.length === 0 ? (
               <div className="rounded-2xl border border-[#E2DFD7] bg-white p-8 text-center text-sm font-medium text-[#526071]">
                 Bu filtreye uygun daire bulunamadı.
               </div>
@@ -729,11 +776,14 @@ export const DuesTab: React.FC<DuesTabProps> = ({
           {activeExtraSummaries.length === 0 ? (
             <div className="rounded-3xl border border-[#E2DFD7] bg-white p-8 text-center space-y-2">
               <div className="text-base font-extrabold text-[#182230]">
-                Henüz ekstra ödeme tanımlanmadı
+                {completedExtraSummaries.length > 0
+                  ? 'Açık ekstra ödeme kalmadı'
+                  : 'Henüz ekstra ödeme tanımlanmadı'}
               </div>
               <p className="text-sm text-[#526071]">
-                Kuyu motoru, asansör tamiri veya demirbaş gibi tek seferlik ekstra toplamalar
-                buradan daire bazlı takip edilir.
+                {completedExtraSummaries.length > 0
+                  ? 'Tüm ekstra ödemeler tamamlandığı için listeden otomatik kaldırıldı. Ödemeler güncel kasa bakiyesinde korunur.'
+                  : 'Kuyu motoru, asansör tamiri veya demirbaş gibi tek seferlik ekstra toplamalar buradan daire bazlı takip edilir.'}
               </p>
             </div>
           ) : (
@@ -790,6 +840,26 @@ export const DuesTab: React.FC<DuesTabProps> = ({
                             aria-label="Düzenle"
                           >
                             <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `"${activeExtraSummary.extraCharge.title}" kalemi tamamlandı olarak kapatılıp listeden kaldırılsın mı? (Kayıtlı ödemeler ve kasa bakiyesi korunur.)`
+                                )
+                              ) {
+                                void onSaveExtraCharge({
+                                  ...activeExtraSummary.extraCharge,
+                                  note: activeExtraSummary.extraCharge.note || '',
+                                  isActive: false,
+                                });
+                              }
+                            }}
+                            className="flex h-10 items-center justify-center rounded-xl bg-[#15803D]/12 px-2.5 text-[11px] font-extrabold text-[#15803D]"
+                            title="Tamamla ve listeden kaldır"
+                          >
+                            Kapat
                           </button>
                           <button
                             type="button"
@@ -958,6 +1028,42 @@ export const DuesTab: React.FC<DuesTabProps> = ({
                 </>
               )}
             </>
+          )}
+
+          {completedExtraSummaries.length > 0 && (
+            <div className="rounded-2xl border border-[#E2DFD7] bg-white p-3.5 shadow-2xs">
+              <button
+                type="button"
+                onClick={() => setShowCompletedExtras((v) => !v)}
+                className="flex min-h-[42px] w-full items-center justify-between text-xs font-extrabold text-[#526071]"
+              >
+                <span>
+                  Tamamlanan Ekstra Ödemeler ({completedExtraSummaries.length})
+                </span>
+                <span>{showCompletedExtras ? 'Gizle' : 'Göster'}</span>
+              </button>
+              {showCompletedExtras && (
+                <div className="mt-2 space-y-2 border-t border-[#F0EDE6] pt-2">
+                  {completedExtraSummaries.map((cs) => (
+                    <div
+                      key={cs.extraCharge.id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F8F7F4] px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-bold text-[#182230]">
+                          {cs.extraCharge.title}
+                        </div>
+                        <div className="text-[#526071] tabular-nums">
+                          {formatTRY(cs.totalCollected)} toplandı ({cs.paidCount}/
+                          {cs.apartments.length} daire)
+                        </div>
+                      </div>
+                      <StatusBadge status="paid" compact />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -1186,7 +1292,7 @@ export const DuesTab: React.FC<DuesTabProps> = ({
               </button>
             </div>
 
-            {extraCharges.filter((x) => x.isActive !== false).length > 0 && (
+            {openExtraSummaries.length > 0 && (
               <div className="space-y-2.5">
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F8F7F4] p-1 border border-[#E2DFD7]">
                   <button
@@ -1221,13 +1327,11 @@ export const DuesTab: React.FC<DuesTabProps> = ({
                       className="min-h-[48px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm font-bold text-[#182230]"
                     >
                       <option value="">Aylık Aidat</option>
-                      {extraCharges
-                        .filter((x) => x.isActive !== false)
-                        .map((ec) => (
-                          <option key={ec.id} value={ec.id}>
-                            Ekstra: {ec.title} ({formatTRY(ec.amountPerApartment)})
-                          </option>
-                        ))}
+                      {openExtraSummaries.map((es) => (
+                        <option key={es.extraCharge.id} value={es.extraCharge.id}>
+                          Ekstra: {es.extraCharge.title} ({formatTRY(es.extraCharge.amountPerApartment)})
+                        </option>
+                      ))}
                     </select>
                   </div>
                 )}
@@ -1249,7 +1353,7 @@ export const DuesTab: React.FC<DuesTabProps> = ({
                     className="min-h-[42px] w-28 rounded-xl border border-[#D6D3C8] bg-white px-2.5 text-right text-sm font-bold"
                   />
                 </div>
-                {calc.extraSummaries.map((es) => (
+                {openExtraSummaries.map((es) => (
                   <div key={es.extraCharge.id} className="flex items-center justify-between gap-2">
                     <span className="truncate text-xs font-bold text-[#182230]">
                       Ekstra: {es.extraCharge.title}
@@ -1274,7 +1378,7 @@ export const DuesTab: React.FC<DuesTabProps> = ({
                   <span>
                     {formatTRY(
                       (Number(splitDuesAmount.replace(',', '.')) || 0) +
-                        calc.extraSummaries.reduce(
+                        openExtraSummaries.reduce(
                           (sum, es) =>
                             sum +
                             (Number((splitExtraAmounts[es.extraCharge.id] || '0').replace(',', '.')) ||

@@ -139,6 +139,9 @@ export function App() {
   useEffect(() => {
     if (role !== 'admin' || !activeAdminPass || !state) return;
     if (activeTab !== 'expenses') return;
+    // Yalnızca gerçek takvim ayı için otomatik sabit gider oluştur;
+    // geçmişe veya geleceğe göz atarken sahte dönem/gider ekleme!
+    if (selectedMonthKey !== getCurrentMonthKey()) return;
     const hasActiveTemplates = (state.expenseTemplates || []).some((t) => t.isActive !== false);
     if (!hasActiveTemplates) return;
     const period = state.periods.find((p) => p.monthKey === selectedMonthKey);
@@ -348,6 +351,7 @@ export function App() {
             extraCharges={state.extraCharges || []}
             pinnedApartmentId={pinnedApartmentId}
             onPinApartment={handlePinApartment}
+            onGoToCurrentMonth={() => setSelectedMonthKey(getCurrentMonthKey())}
             onChangeMonth={(delta) => setSelectedMonthKey((k) => shiftMonthKey(k, delta))}
             onGoToUpload={(aptId, extraChargeId) => {
               setUploadPrefillAptId(aptId);
@@ -384,6 +388,7 @@ export function App() {
             calc={calc}
             expenses={state.expenses}
             templates={state.expenseTemplates}
+            onGoToCurrentMonth={() => setSelectedMonthKey(getCurrentMonthKey())}
             onChangeMonth={(delta) => setSelectedMonthKey((k) => shiftMonthKey(k, delta))}
             onViewInvoice={(blobId, title) => void openBlob(blobId, title, 'invoice')}
             onTogglePaid={(expenseId) =>
@@ -428,7 +433,9 @@ export function App() {
           <UploadReceiptTab
             role={role}
             apartments={state.apartments}
-            extraCharges={state.extraCharges || []}
+            extraCharges={calc.extraSummaries
+              .filter((es) => !es.isCompleted)
+              .map((es) => es.extraCharge)}
             selectedMonthKey={selectedMonthKey}
             expectedDues={currentExpectedDues}
             defaultApartmentId={uploadPrefillAptId || pinnedApartmentId}
@@ -440,7 +447,9 @@ export function App() {
         {activeTab === 'approvals' && role === 'admin' && (
           <AdminApprovalsTab
             apartments={state.apartments}
-            extraCharges={state.extraCharges || []}
+            extraCharges={calc.extraSummaries
+              .filter((es) => !es.isCompleted)
+              .map((es) => es.extraCharge)}
             pendingReceipts={state.pendingReceipts}
             existingPayments={state.payments}
             selectedMonthKey={selectedMonthKey}

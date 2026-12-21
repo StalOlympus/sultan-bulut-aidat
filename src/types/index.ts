@@ -176,6 +176,7 @@ export interface ExtraChargeSummary {
   paidCount: number;
   partialCount: number;
   unpaidCount: number;
+  isCompleted: boolean;
   apartments: ExtraChargeApartmentStatus[];
 }
 
@@ -221,6 +222,8 @@ export interface CashSummary {
 
 export interface CalculatedDuesState {
   selectedMonthKey: string;
+  trackingStartMonthKey: string;
+  isBeforeTrackingStart: boolean;
   apartmentSummaries: ApartmentDuesSummary[];
   extraSummaries: ExtraChargeSummary[];
   cash: CashSummary;

@@ -15,6 +15,8 @@ const settings: SiteSettings = {
 
 const calc: CalculatedDuesState = {
   selectedMonthKey: '2026-11',
+  trackingStartMonthKey: '2026-11',
+  isBeforeTrackingStart: false,
   apartmentSummaries: Array.from({ length: 12 }, (_, i) => ({
     apartment: {
       id: `apt-${i + 1}`,

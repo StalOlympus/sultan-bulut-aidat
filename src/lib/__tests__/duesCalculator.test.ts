@@ -106,4 +106,64 @@ describe('calculateDuesState', () => {
     // Bu ay toplanan aylık aidat yalnızca 1500
     expect(calc.cash.monthCollected).toBe(1500);
   });
+
+  it('keeps contiguous monthly timeline when browsing future months without jumping payments', () => {
+    const startPeriods: MonthlyPeriod[] = [{ monthKey: '2026-12', duesAmount: 1500 }];
+    const payments: Payment[] = [
+      // Daire 1: 2 aylık peşin ödedi (3000) -> yalnızca 2026-12 ve 2027-01 ödenmiş olmalı!
+      { id: 'p1', apartmentId: 'a1', amount: 3000, paymentDate: '2026-12-05', method: 'havale', targetMonthKey: '2026-12', createdAt: '2026-12-05T10:00:00Z' },
+    ];
+
+    // 2026-12 görünümü: bu ay ödendi, +1500 peşin
+    const dec = calculateDuesState(apartments, startPeriods, payments, [], [], 0, '2026-12', 1500, [], '2026-12');
+    const d1Dec = dec.apartmentSummaries.find((s) => s.apartment.id === 'a1')!;
+    expect(d1Dec.status).toBe('paid');
+    expect(d1Dec.advanceCredit).toBe(1500);
+
+    // 2027-03 görünümü (3 ay ileri): 2027-01 ödendi, 2027-02 ve 2027-03 ÖDENMEDİ olmalı!
+    const mar = calculateDuesState(apartments, startPeriods, payments, [], [], 0, '2027-03', 1500, [], '2026-12');
+    const d1Mar = mar.apartmentSummaries.find((s) => s.apartment.id === 'a1')!;
+    expect(d1Mar.status).toBe('unpaid');
+    expect(d1Mar.monthlyBreakdown.find((b) => b.monthKey === '2026-12')?.status).toBe('paid');
+    expect(d1Mar.monthlyBreakdown.find((b) => b.monthKey === '2027-01')?.status).toBe('paid');
+    expect(d1Mar.monthlyBreakdown.find((b) => b.monthKey === '2027-02')?.status).toBe('unpaid');
+    expect(d1Mar.monthlyBreakdown.find((b) => b.monthKey === '2027-03')?.status).toBe('unpaid');
+    // Geleceğe göz atarken henüz gelmemiş aylar gecikmiş borç sayılmamalı (2026-12 ödendi -> borç 0)
+    expect(d1Mar.totalDebtUpToMonth).toBe(0);
+  });
+
+  it('does not pull payments backward when browsing months before tracking start', () => {
+    const startPeriods: MonthlyPeriod[] = [{ monthKey: '2026-12', duesAmount: 1500 }];
+    const payments: Payment[] = [
+      { id: 'p1', apartmentId: 'a1', amount: 1500, paymentDate: '2026-12-05', method: 'havale', targetMonthKey: '2026-12', createdAt: '2026-12-05T10:00:00Z' },
+    ];
+
+    const past = calculateDuesState(apartments, startPeriods, payments, [], [], 0, '2026-08', 1500, [], '2026-12');
+    expect(past.isBeforeTrackingStart).toBe(true);
+    expect(past.trackingStartMonthKey).toBe('2026-12');
+    expect(past.cash.monthExpected).toBe(0);
+    expect(past.cash.monthCollected).toBe(0);
+
+    const d1Past = past.apartmentSummaries.find((s) => s.apartment.id === 'a1')!;
+    expect(d1Past.totalDebtUpToMonth).toBe(0);
+    expect(d1Past.monthlyBreakdown.find((b) => b.monthKey === '2026-12')?.status).toBe('paid');
+  });
+
+  it('marks extra charge completed when all apartments have paid and keeps cash balance intact', () => {
+    const extraCharges: ExtraCharge[] = [
+      { id: 'ec1', title: 'Asansör Tamir', amountPerApartment: 500, dueDate: '2026-12-25', isActive: true, createdAt: '2026-12-01T10:00:00Z' },
+    ];
+    const payments: Payment[] = [
+      { id: 'p1', apartmentId: 'a1', amount: 500, paymentDate: '2026-12-02', method: 'havale', extraChargeId: 'ec1', createdAt: '2026-12-02T10:00:00Z' },
+      { id: 'p2', apartmentId: 'a2', amount: 500, paymentDate: '2026-12-03', method: 'havale', extraChargeId: 'ec1', createdAt: '2026-12-03T10:00:00Z' },
+      { id: 'p3', apartmentId: 'a3', amount: 500, paymentDate: '2026-12-04', method: 'havale', extraChargeId: 'ec1', createdAt: '2026-12-04T10:00:00Z' },
+    ];
+
+    const res = calculateDuesState(apartments, periods, payments, [], [], 1000, '2026-12', 1500, extraCharges, '2026-12');
+    expect(res.extraSummaries[0].isCompleted).toBe(true);
+    expect(res.cash.currentCashBalance).toBe(2500);
+    // Tamamlanan ekstra ödeme daire borç dökümünden otomatik kalkmalı
+    expect(res.apartmentSummaries[0].extraBreakdown).toHaveLength(0);
+    expect(res.apartmentSummaries[0].extraDebtTotal).toBe(0);
+  });
 });
