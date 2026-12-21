@@ -3,6 +3,7 @@ import {
   AppState,
   Expense,
   ExpenseTemplate,
+  ExtraCharge,
   MediaBlob,
   MonthlyPeriod,
   Payment,
@@ -203,6 +204,41 @@ export function buildSeedData(): { state: AppState; blobs: MediaBlob[] } {
     },
   ];
 
+  const extraCharges: ExtraCharge[] = [
+    {
+      id: 'ec-demo-1',
+      title: 'Kuyu Motor ve Asansör Ekstra Gider',
+      amountPerApartment: 900,
+      dueDate: `${m0}-25`,
+      note: 'Kuyu motor değişimi ve asansör ek bakım payı',
+      isActive: true,
+      createdAt: `${m0}-01T08:00:00.000Z`,
+    },
+  ];
+
+  // Ekstra ödeme örnekleri: tam (900), kısmi (150/550), ödenmemiş
+  const pushExtraPay = (apartmentId: string, amount: number, date: string, payerName?: string) => {
+    payments.push({
+      id: `pay-${pIdx++}`,
+      apartmentId,
+      amount,
+      paymentDate: date,
+      method: 'havale',
+      targetMonthKey: null,
+      extraChargeId: 'ec-demo-1',
+      payerName,
+      note: 'Ekstra ödeme',
+      receiptBlobId: null,
+      createdAt: `${date}T11:00:00.000Z`,
+    });
+  };
+  pushExtraPay('apt-1', 900, `${m0}-05`, 'Ahmet Yılmaz');
+  pushExtraPay('apt-2', 900, `${m0}-06`, 'Mehmet Kaya');
+  pushExtraPay('apt-3', 150, `${m0}-07`, 'İbrahim Öztürk');
+  pushExtraPay('apt-4', 900, `${m0}-08`, 'Zeynep Demir');
+  pushExtraPay('apt-6', 550, `${m0}-09`, 'Emine Şahin');
+  pushExtraPay('apt-8', 900, `${m0}-10`, 'Hatice Aydın');
+
   const state: AppState = {
     settings: {
       siteName: 'Çınar Apartmanı',
@@ -222,6 +258,7 @@ export function buildSeedData(): { state: AppState; blobs: MediaBlob[] } {
     pendingReceipts,
     expenseTemplates,
     expenses,
+    extraCharges,
   };
 
   return { state, blobs: [invoiceBlob1, receiptBlob1] };

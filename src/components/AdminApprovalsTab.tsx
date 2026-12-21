@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   Apartment,
+  ExtraCharge,
   ParsedStatementRow,
   Payment,
   PendingReceipt,
@@ -26,6 +27,7 @@ import { parseBankStatementFile } from '../lib/statementParser';
 
 interface AdminApprovalsTabProps {
   apartments: Apartment[];
+  extraCharges: ExtraCharge[];
   pendingReceipts: PendingReceipt[];
   existingPayments: Payment[];
   selectedMonthKey: string;
@@ -37,6 +39,7 @@ interface AdminApprovalsTabProps {
     amount: number;
     paymentDate: string;
     targetMonthKey: string | null;
+    extraChargeId: string | null;
     payerName: string;
     note: string;
   }) => Promise<void>;
@@ -48,6 +51,7 @@ interface AdminApprovalsTabProps {
       paymentDate: string;
       method: 'ekstre';
       targetMonthKey: string | null;
+      extraChargeId: string | null;
       payerName: string;
       note: string;
     }>
@@ -59,10 +63,12 @@ interface ReceiptDraft {
   amount: string;
   paymentDate: string;
   targetMonthKey: string;
+  extraChargeId: string;
 }
 
 export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
   apartments,
+  extraCharges,
   pendingReceipts,
   existingPayments,
   selectedMonthKey,
@@ -72,6 +78,10 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
   onRejectReceipt,
   onBulkAddPayments,
 }) => {
+  const activeExtras = useMemo(
+    () => extraCharges.filter((x) => x.isActive !== false),
+    [extraCharges]
+  );
   const [subTab, setSubTab] = useState<'receipts' | 'statement'>('receipts');
   const [drafts, setDrafts] = useState<Record<string, ReceiptDraft>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -95,6 +105,7 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
       amount: String(r.declaredAmount ?? r.analysis?.amount ?? expectedDues ?? ''),
       paymentDate: r.paymentDate || r.analysis?.paymentDate || getTodayISO(),
       targetMonthKey: r.targetMonthKey || selectedMonthKey,
+      extraChargeId: r.extraChargeId || '',
     };
   };
 
@@ -123,7 +134,8 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
         apartmentId: d.apartmentId,
         amount: numAmt,
         paymentDate: d.paymentDate || getTodayISO(),
-        targetMonthKey: d.targetMonthKey === 'AUTO' ? null : d.targetMonthKey,
+        targetMonthKey: d.extraChargeId || d.targetMonthKey === 'AUTO' ? null : d.targetMonthKey,
+        extraChargeId: d.extraChargeId || null,
         payerName: r.payerName || r.analysis?.senderName || '',
         note: r.note || 'Dekont onaylandı',
       });
@@ -185,7 +197,8 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
           amount: r.amount,
           paymentDate: r.paymentDate,
           method: 'ekstre' as const,
-          targetMonthKey: r.targetMonthKey || null,
+          targetMonthKey: r.extraChargeId ? null : r.targetMonthKey || null,
+          extraChargeId: r.extraChargeId || null,
           payerName: r.senderName || '',
           note: r.description.slice(0, 120),
         }))
@@ -333,18 +346,43 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-bold text-[#526071]">
-                        Hangi Ay İçin?
+                        {activeExtras.length > 0 ? 'Ödeme Türü' : 'Hangi Ay İçin?'}
                       </label>
-                      <select
-                        value={d.targetMonthKey}
-                        onChange={(e) => updateDraft(r.id, r, { targetMonthKey: e.target.value })}
-                        className="min-h-[46px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm font-semibold"
-                      >
-                        <option value={selectedMonthKey}>
-                          {formatShortMonthLabel(selectedMonthKey)}
-                        </option>
-                        <option value="AUTO">Otomatik (Eski Borçtan)</option>
-                      </select>
+                      {activeExtras.length > 0 ? (
+                        <select
+                          value={d.extraChargeId ? `EXTRA:${d.extraChargeId}` : d.targetMonthKey}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val.startsWith('EXTRA:')) {
+                              updateDraft(r.id, r, { extraChargeId: val.slice(6) });
+                            } else {
+                              updateDraft(r.id, r, { extraChargeId: '', targetMonthKey: val });
+                            }
+                          }}
+                          className="min-h-[46px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm font-semibold"
+                        >
+                          <option value={selectedMonthKey}>
+                            Aidat: {formatShortMonthLabel(selectedMonthKey)}
+                          </option>
+                          <option value="AUTO">Aidat: Otomatik (Eski Borçtan)</option>
+                          {activeExtras.map((ec) => (
+                            <option key={ec.id} value={`EXTRA:${ec.id}`}>
+                              Ekstra: {ec.title}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <select
+                          value={d.targetMonthKey}
+                          onChange={(e) => updateDraft(r.id, r, { targetMonthKey: e.target.value })}
+                          className="min-h-[46px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm font-semibold"
+                        >
+                          <option value={selectedMonthKey}>
+                            {formatShortMonthLabel(selectedMonthKey)}
+                          </option>
+                          <option value="AUTO">Otomatik (Eski Borçtan)</option>
+                        </select>
+                      )}
                     </div>
                   </div>
 
@@ -478,6 +516,30 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
                       %{row.confidence}
                     </span>
                   </div>
+                  {activeExtras.length > 0 && (
+                    <div className="pl-9">
+                      <select
+                        value={row.extraChargeId || ''}
+                        onChange={(e) =>
+                          setStmtRows((prev) =>
+                            prev.map((x) =>
+                              x.rowId === row.rowId
+                                ? { ...x, extraChargeId: e.target.value || null }
+                                : x
+                            )
+                          )
+                        }
+                        className="min-h-[38px] w-full rounded-xl border border-[#D6D3C8] bg-white px-2.5 text-xs font-semibold"
+                      >
+                        <option value="">Tür: Aylık Aidat</option>
+                        {activeExtras.map((ec) => (
+                          <option key={ec.id} value={ec.id}>
+                            Tür: Ekstra — {ec.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
               ))}
 

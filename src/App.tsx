@@ -35,6 +35,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('dues');
   const [selectedMonthKey, setSelectedMonthKey] = useState<string>(getCurrentMonthKey());
   const [uploadPrefillAptId, setUploadPrefillAptId] = useState<string | null>(null);
+  const [uploadPrefillExtraId, setUploadPrefillExtraId] = useState<string | null>(null);
   const [pinnedApartmentId, setPinnedApartmentId] = useState<string | null>(() => {
     try {
       return localStorage.getItem(LS_PINNED_APT);
@@ -143,7 +144,8 @@ export function App() {
       state.pendingReceipts,
       state.settings.openingCashBalance,
       selectedMonthKey,
-      state.settings.defaultDuesAmount
+      state.settings.defaultDuesAmount,
+      state.extraCharges || []
     );
   }, [state, selectedMonthKey]);
 
@@ -327,11 +329,13 @@ export function App() {
             settings={state.settings}
             calc={calc}
             payments={state.payments}
+            extraCharges={state.extraCharges || []}
             pinnedApartmentId={pinnedApartmentId}
             onPinApartment={handlePinApartment}
             onChangeMonth={(delta) => setSelectedMonthKey((k) => shiftMonthKey(k, delta))}
-            onGoToUpload={(aptId) => {
+            onGoToUpload={(aptId, extraChargeId) => {
               setUploadPrefillAptId(aptId);
+              setUploadPrefillExtraId(extraChargeId || null);
               setActiveTab('upload');
             }}
             onCopyText={handleCopyText}
@@ -340,6 +344,12 @@ export function App() {
             }
             onDeletePayment={(paymentId) =>
               runAdminAction('delete_payment', { paymentId }, 'Ödeme kaydı silindi.')
+            }
+            onSaveExtraCharge={(extraCharge) =>
+              runAdminAction('upsert_extra_charge', { extraCharge }, 'Ekstra ödeme kaydedildi.')
+            }
+            onDeleteExtraCharge={(extraChargeId) =>
+              runAdminAction('delete_extra_charge', { extraChargeId }, 'Ekstra ödeme silindi.')
             }
             onViewReceipt={(blobId, title) => void openBlob(blobId, title, 'receipt')}
           />
@@ -382,9 +392,11 @@ export function App() {
           <UploadReceiptTab
             role={role}
             apartments={state.apartments}
+            extraCharges={state.extraCharges || []}
             selectedMonthKey={selectedMonthKey}
             expectedDues={currentExpectedDues}
             defaultApartmentId={uploadPrefillAptId || pinnedApartmentId}
+            defaultExtraChargeId={uploadPrefillExtraId}
             onSubmitReceipt={handleSubmitReceipt}
           />
         )}
@@ -392,6 +404,7 @@ export function App() {
         {activeTab === 'approvals' && role === 'admin' && (
           <AdminApprovalsTab
             apartments={state.apartments}
+            extraCharges={state.extraCharges || []}
             pendingReceipts={state.pendingReceipts}
             existingPayments={state.payments}
             selectedMonthKey={selectedMonthKey}

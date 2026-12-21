@@ -45,6 +45,16 @@ export interface MonthlyPeriod {
   notes?: string;
 }
 
+export interface ExtraCharge {
+  id: string;
+  title: string;
+  amountPerApartment: number;
+  dueDate: string; // 'YYYY-MM-DD'
+  note?: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
 export interface Payment {
   id: string;
   apartmentId: string;
@@ -52,6 +62,7 @@ export interface Payment {
   paymentDate: string; // 'YYYY-MM-DD'
   method: PaymentMethod;
   targetMonthKey?: string | null;
+  extraChargeId?: string | null;
   payerName?: string; // Yalnızca yöneticiye görünür
   note?: string;
   receiptBlobId?: string | null; // Yalnızca yöneticiye görünür
@@ -76,6 +87,7 @@ export interface PendingReceipt {
   declaredAmount: number | null;
   paymentDate: string | null;
   targetMonthKey?: string | null;
+  extraChargeId?: string | null;
   payerName?: string;
   note?: string;
   receiptBlobId?: string | null;
@@ -126,6 +138,36 @@ export interface AppState {
   pendingReceipts: PendingReceipt[];
   expenseTemplates: ExpenseTemplate[];
   expenses: Expense[];
+  extraCharges: ExtraCharge[];
+}
+
+export interface ApartmentExtraBreakdown {
+  extraChargeId: string;
+  title: string;
+  dueAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  status: DuesStatus;
+  hasPendingReceipt: boolean;
+}
+
+export interface ExtraChargeApartmentStatus {
+  apartment: Apartment;
+  dueAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  status: DuesStatus;
+  hasPendingReceipt: boolean;
+}
+
+export interface ExtraChargeSummary {
+  extraCharge: ExtraCharge;
+  totalExpected: number;
+  totalCollected: number;
+  paidCount: number;
+  partialCount: number;
+  unpaidCount: number;
+  apartments: ExtraChargeApartmentStatus[];
 }
 
 export interface ApartmentMonthBreakdown {
@@ -148,6 +190,8 @@ export interface ApartmentDuesSummary {
   unpaidMonthsCount: number;
   advanceCredit: number;
   monthlyBreakdown: ApartmentMonthBreakdown[];
+  extraDebtTotal: number;
+  extraBreakdown: ApartmentExtraBreakdown[];
 }
 
 export interface CashSummary {
@@ -169,6 +213,7 @@ export interface CashSummary {
 export interface CalculatedDuesState {
   selectedMonthKey: string;
   apartmentSummaries: ApartmentDuesSummary[];
+  extraSummaries: ExtraChargeSummary[];
   cash: CashSummary;
   totalPendingReceipts: number;
 }
@@ -185,6 +230,7 @@ export interface ParsedStatementRow {
   matchReasons: string[];
   isPossibleDuplicate: boolean;
   targetMonthKey: string;
+  extraChargeId?: string | null;
 }
 
 export interface ExpenseCategoryMeta {

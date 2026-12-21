@@ -3,6 +3,7 @@ import {
   AppState,
   Expense,
   ExpenseTemplate,
+  ExtraCharge,
   MediaBlob,
   MonthlyPeriod,
   Payment,
@@ -20,6 +21,7 @@ export interface SubmitReceiptPayload {
   declaredAmount: number | null;
   paymentDate: string | null;
   targetMonthKey?: string | null;
+  extraChargeId?: string | null;
   payerName?: string;
   note?: string;
   analysis?: PendingReceipt['analysis'];
@@ -48,7 +50,10 @@ function loadRawState(): AppState {
     if (raw) {
       const parsed = JSON.parse(raw) as AppState;
       if (parsed?.settings && Array.isArray(parsed.apartments)) {
-        return parsed;
+        return {
+          ...parsed,
+          extraCharges: Array.isArray(parsed.extraCharges) ? parsed.extraCharges : [],
+        };
       }
     }
   } catch {
@@ -92,6 +97,7 @@ function maskStateForResident(full: AppState): AppState {
       paymentDate: p.paymentDate,
       method: p.method,
       targetMonthKey: p.targetMonthKey,
+      extraChargeId: p.extraChargeId || null,
       note: p.note,
       receiptBlobId: null, // Sakinler komşuların dekontlarını göremez
       createdAt: p.createdAt,
@@ -104,12 +110,14 @@ function maskStateForResident(full: AppState): AppState {
         declaredAmount: null,
         paymentDate: r.paymentDate,
         targetMonthKey: r.targetMonthKey,
+        extraChargeId: r.extraChargeId || null,
         receiptBlobId: null,
         status: r.status,
         createdAt: r.createdAt,
       })),
     expenseTemplates: [],
     expenses: [...full.expenses],
+    extraCharges: [...(full.extraCharges || [])],
   };
 }
 
@@ -164,6 +172,7 @@ export class LocalDemoRepository implements SiteRepository {
       declaredAmount: payload.declaredAmount,
       paymentDate: payload.paymentDate,
       targetMonthKey: payload.targetMonthKey || null,
+      extraChargeId: payload.extraChargeId || null,
       payerName: payload.payerName,
       note: payload.note,
       receiptBlobId: blobId,
@@ -314,6 +323,10 @@ export class LocalDemoRepository implements SiteRepository {
             paymentDate: String(payload.paymentDate || rec.paymentDate || new Date().toISOString().slice(0, 10)),
             method: 'havale',
             targetMonthKey: (payload.targetMonthKey as string | null) ?? rec.targetMonthKey ?? null,
+            extraChargeId:
+              payload.extraChargeId !== undefined
+                ? ((payload.extraChargeId as string | null) || null)
+                : rec.extraChargeId || null,
             payerName: String(payload.payerName || rec.payerName || ''),
             note: String(payload.note ?? rec.note ?? 'Dekont onaylandı'),
             receiptBlobId: rec.receiptBlobId || null,
@@ -424,6 +437,26 @@ export class LocalDemoRepository implements SiteRepository {
         }
         break;
       }
+      case 'upsert_extra_charge': {
+        const ec = payload.extraCharge as ExtraCharge;
+        if (!Array.isArray(state.extraCharges)) state.extraCharges = [];
+        const normalized: ExtraCharge = {
+          ...ec,
+          id: ec.id || createId('ec'),
+          amountPerApartment: Math.max(0, Number(ec.amountPerApartment) || 0),
+          isActive: ec.isActive !== false,
+          createdAt: ec.createdAt || new Date().toISOString(),
+        };
+        const idx = state.extraCharges.findIndex((x) => x.id === normalized.id);
+        if (idx >= 0) state.extraCharges[idx] = normalized;
+        else state.extraCharges.push(normalized);
+        break;
+      }
+      case 'delete_extra_charge': {
+        const id = String(payload.extraChargeId || '');
+        state.extraCharges = (state.extraCharges || []).filter((x) => x.id !== id);
+        break;
+      }
       case 'restore_backup': {
         const backup = payload.state as AppState;
         state.settings = { ...state.settings, ...backup.settings };
@@ -433,6 +466,7 @@ export class LocalDemoRepository implements SiteRepository {
         state.pendingReceipts = backup.pendingReceipts || [];
         state.expenseTemplates = backup.expenseTemplates || [];
         state.expenses = backup.expenses;
+        state.extraCharges = backup.extraCharges || [];
         break;
       }
       default:

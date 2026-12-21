@@ -34,7 +34,10 @@ const calc: CalculatedDuesState = {
     unpaidMonthsCount: 0,
     advanceCredit: 0,
     monthlyBreakdown: [],
+    extraDebtTotal: 0,
+    extraBreakdown: [],
   })),
+  extraSummaries: [],
   cash: {
     openingCashBalance: 10000,
     totalCollected: 58100,

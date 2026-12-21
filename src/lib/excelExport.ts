@@ -29,19 +29,44 @@ export async function exportSiteToExcel(
   const wsStatus = XLSX.utils.json_to_sheet(statusRows);
   XLSX.utils.book_append_sheet(wb, wsStatus, 'Aidat Durumu');
 
-  // 2) Ödemeler sayfası
+  // 2) Ekstra Ödemeler sayfası (varsa)
+  if (calc.extraSummaries.length > 0) {
+    const extraRows = calc.apartmentSummaries.map((s) => {
+      const row: Record<string, string | number> = {
+        Daire: formatApartmentLabel(s.apartment),
+        Sakin: s.apartment.residentName || s.apartment.residentInitials,
+      };
+      for (const eb of s.extraBreakdown) {
+        row[`${eb.title} (Ödenen ₺)`] = eb.paidAmount;
+        row[`${eb.title} (Kalan ₺)`] = eb.remainingAmount;
+      }
+      row['Toplam Ekstra Borç (₺)'] = s.extraDebtTotal;
+      return row;
+    });
+    const wsExtra = XLSX.utils.json_to_sheet(extraRows);
+    XLSX.utils.book_append_sheet(wb, wsExtra, 'Ekstra Ödemeler');
+  }
+
+  // 3) Ödemeler sayfası
   const aptMap = new Map(state.apartments.map((a) => [a.id, a]));
+  const extraMap = new Map((state.extraCharges || []).map((ec) => [ec.id, ec]));
   const paymentRows = [...state.payments]
     .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate))
     .map((p) => {
       const apt = aptMap.get(p.apartmentId);
+      const ec = p.extraChargeId ? extraMap.get(p.extraChargeId) : null;
       return {
         Tarih: formatDateTR(p.paymentDate),
         Daire: apt ? formatApartmentLabel(apt) : '-',
         Sakin: apt?.residentName || apt?.residentInitials || '-',
+        Tür: ec ? `Ekstra: ${ec.title}` : 'Aylık Aidat',
         'Tutar (₺)': p.amount,
         Yöntem: p.method === 'nakit' ? 'Nakit' : p.method === 'ekstre' ? 'Banka Ekstresi' : 'Havale / EFT',
-        'Hedef Ay': p.targetMonthKey ? formatMonthLabel(p.targetMonthKey) : 'Otomatik (Eskiden Yeniye)',
+        'Hedef Ay': ec
+          ? '-'
+          : p.targetMonthKey
+          ? formatMonthLabel(p.targetMonthKey)
+          : 'Otomatik (Eskiden Yeniye)',
         Gönderen: p.payerName || '-',
         Not: p.note || '',
       };
@@ -122,5 +147,6 @@ export function parseJsonBackup(text: string): AppState {
     pendingReceipts: Array.isArray(data.pendingReceipts) ? data.pendingReceipts : [],
     expenseTemplates: Array.isArray(data.expenseTemplates) ? data.expenseTemplates : [],
     expenses: data.expenses,
+    extraCharges: Array.isArray(data.extraCharges) ? data.extraCharges : [],
   };
 }

@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS public.payments (
   payment_date TEXT NOT NULL,
   method TEXT NOT NULL CHECK (method IN ('havale', 'nakit', 'ekstre')),
   target_month_key TEXT,
+  extra_charge_id TEXT,
   payer_name TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   receipt_blob_id TEXT,
@@ -78,6 +79,7 @@ CREATE TABLE IF NOT EXISTS public.pending_receipts (
   declared_amount NUMERIC(12,2),
   payment_date TEXT,
   target_month_key TEXT,
+  extra_charge_id TEXT,
   payer_name TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   receipt_blob_id TEXT,
@@ -85,6 +87,17 @@ CREATE TABLE IF NOT EXISTS public.pending_receipts (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   reviewed_at TIMESTAMPTZ
+);
+
+-- 10) Daire Bazlı Ekstra Ödemeler / Demirbaş Toplamaları
+CREATE TABLE IF NOT EXISTS public.extra_charges (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  amount_per_apartment NUMERIC(12,2) NOT NULL DEFAULT 0,
+  due_date TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- 8) Tekrarlayan Gider Şablonları
@@ -138,6 +151,7 @@ ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pending_receipts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.expense_templates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.extra_charges ENABLE ROW LEVEL SECURITY;
 
 -- Yardımcı: Türkçe baş harf maskeleme (SQL)
 CREATE OR REPLACE FUNCTION public._tr_initials(p_name TEXT)
@@ -238,6 +252,7 @@ AS $$
       SELECT jsonb_agg(jsonb_build_object(
         'id', id, 'apartmentId', apartment_id, 'amount', amount,
         'paymentDate', payment_date, 'method', method, 'targetMonthKey', target_month_key,
+        'extraChargeId', extra_charge_id,
         'payerName', payer_name, 'note', note, 'receiptBlobId', receipt_blob_id,
         'createdAt', created_at
       ) ORDER BY payment_date, created_at)
@@ -247,6 +262,7 @@ AS $$
       SELECT jsonb_agg(jsonb_build_object(
         'id', id, 'apartmentId', apartment_id, 'declaredAmount', declared_amount,
         'paymentDate', payment_date, 'targetMonthKey', target_month_key,
+        'extraChargeId', extra_charge_id,
         'payerName', payer_name, 'note', note, 'receiptBlobId', receipt_blob_id,
         'analysis', analysis, 'status', status, 'createdAt', created_at,
         'reviewedAt', reviewed_at
@@ -269,6 +285,14 @@ AS $$
         'invoiceBlobId', invoice_blob_id, 'note', note, 'createdAt', created_at
       ) ORDER BY month_key DESC, due_date)
       FROM public.expenses
+    ), '[]'::jsonb),
+    'extraCharges', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'id', id, 'title', title, 'amountPerApartment', amount_per_apartment,
+        'dueDate', due_date, 'note', note, 'isActive', is_active,
+        'createdAt', created_at
+      ) ORDER BY due_date, created_at)
+      FROM public.extra_charges
     ), '[]'::jsonb)
   );
 $$;
@@ -334,6 +358,7 @@ BEGIN
       SELECT jsonb_agg(jsonb_build_object(
         'id', id, 'apartmentId', apartment_id, 'amount', amount,
         'paymentDate', payment_date, 'method', method, 'targetMonthKey', target_month_key,
+        'extraChargeId', extra_charge_id,
         'note', note, 'receiptBlobId', NULL, 'createdAt', created_at
       ) ORDER BY payment_date, created_at)
       FROM public.payments
@@ -342,6 +367,7 @@ BEGIN
       SELECT jsonb_agg(jsonb_build_object(
         'id', id, 'apartmentId', apartment_id, 'declaredAmount', NULL,
         'paymentDate', payment_date, 'targetMonthKey', target_month_key,
+        'extraChargeId', extra_charge_id,
         'receiptBlobId', NULL, 'status', status, 'createdAt', created_at
       ))
       FROM public.pending_receipts WHERE status = 'pending'
@@ -355,6 +381,14 @@ BEGIN
         'invoiceBlobId', invoice_blob_id, 'note', note, 'createdAt', created_at
       ) ORDER BY month_key DESC, due_date)
       FROM public.expenses
+    ), '[]'::jsonb),
+    'extraCharges', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'id', id, 'title', title, 'amountPerApartment', amount_per_apartment,
+        'dueDate', due_date, 'note', note, 'isActive', is_active,
+        'createdAt', created_at
+      ) ORDER BY due_date, created_at)
+      FROM public.extra_charges WHERE is_active = TRUE
     ), '[]'::jsonb)
   );
 END;
@@ -415,7 +449,7 @@ BEGIN
   END IF;
 
   INSERT INTO public.pending_receipts (
-    id, apartment_id, declared_amount, payment_date, target_month_key,
+    id, apartment_id, declared_amount, payment_date, target_month_key, extra_charge_id,
     payer_name, note, receipt_blob_id, analysis, status
   ) VALUES (
     v_rec_id,
@@ -423,6 +457,7 @@ BEGIN
     CASE WHEN (p_payload->>'declaredAmount') IS NULL OR p_payload->>'declaredAmount' = '' THEN NULL ELSE (p_payload->>'declaredAmount')::numeric END,
     NULLIF(p_payload->>'paymentDate', ''),
     NULLIF(p_payload->>'targetMonthKey', ''),
+    NULLIF(p_payload->>'extraChargeId', ''),
     COALESCE(p_payload->>'payerName', ''),
     COALESCE(p_payload->>'note', ''),
     v_blob_id,
@@ -566,7 +601,7 @@ BEGIN
 
   ELSIF p_action = 'add_payment' THEN
     v_item := p_payload->'payment';
-    INSERT INTO public.payments (id, apartment_id, amount, payment_date, method, target_month_key, payer_name, note, receipt_blob_id)
+    INSERT INTO public.payments (id, apartment_id, amount, payment_date, method, target_month_key, extra_charge_id, payer_name, note, receipt_blob_id)
     VALUES (
       'pay-' || replace(gen_random_uuid()::text, '-', ''),
       v_item->>'apartmentId',
@@ -574,6 +609,7 @@ BEGIN
       v_item->>'paymentDate',
       COALESCE(v_item->>'method', 'nakit'),
       NULLIF(v_item->>'targetMonthKey', ''),
+      NULLIF(v_item->>'extraChargeId', ''),
       COALESCE(v_item->>'payerName', ''),
       COALESCE(v_item->>'note', ''),
       NULLIF(v_item->>'receiptBlobId', '')
@@ -581,7 +617,7 @@ BEGIN
 
   ELSIF p_action = 'bulk_add_payments' THEN
     FOR v_item IN SELECT * FROM jsonb_array_elements(COALESCE(p_payload->'payments', '[]'::jsonb)) LOOP
-      INSERT INTO public.payments (id, apartment_id, amount, payment_date, method, target_month_key, payer_name, note)
+      INSERT INTO public.payments (id, apartment_id, amount, payment_date, method, target_month_key, extra_charge_id, payer_name, note)
       VALUES (
         'pay-' || replace(gen_random_uuid()::text, '-', ''),
         v_item->>'apartmentId',
@@ -589,6 +625,7 @@ BEGIN
         v_item->>'paymentDate',
         COALESCE(v_item->>'method', 'ekstre'),
         NULLIF(v_item->>'targetMonthKey', ''),
+        NULLIF(v_item->>'extraChargeId', ''),
         COALESCE(v_item->>'payerName', ''),
         COALESCE(v_item->>'note', '')
       );
@@ -601,7 +638,7 @@ BEGIN
     SELECT * INTO v_rec FROM public.pending_receipts WHERE id = p_payload->>'receiptId';
     IF FOUND THEN
       UPDATE public.pending_receipts SET status = 'approved', reviewed_at = NOW() WHERE id = v_rec.id;
-      INSERT INTO public.payments (id, apartment_id, amount, payment_date, method, target_month_key, payer_name, note, receipt_blob_id)
+      INSERT INTO public.payments (id, apartment_id, amount, payment_date, method, target_month_key, extra_charge_id, payer_name, note, receipt_blob_id)
       VALUES (
         'pay-' || replace(gen_random_uuid()::text, '-', ''),
         COALESCE(NULLIF(p_payload->>'apartmentId', ''), v_rec.apartment_id),
@@ -609,6 +646,7 @@ BEGIN
         COALESCE(NULLIF(p_payload->>'paymentDate', ''), v_rec.payment_date, to_char(NOW(), 'YYYY-MM-DD')),
         'havale',
         COALESCE(NULLIF(p_payload->>'targetMonthKey', ''), v_rec.target_month_key),
+        CASE WHEN p_payload ? 'extraChargeId' THEN NULLIF(p_payload->>'extraChargeId', '') ELSE v_rec.extra_charge_id END,
         COALESCE(p_payload->>'payerName', v_rec.payer_name, ''),
         COALESCE(p_payload->>'note', v_rec.note, 'Dekont onaylandı'),
         v_rec.receipt_blob_id
@@ -617,6 +655,28 @@ BEGIN
 
   ELSIF p_action = 'reject_receipt' THEN
     UPDATE public.pending_receipts SET status = 'rejected', reviewed_at = NOW() WHERE id = p_payload->>'receiptId';
+
+  ELSIF p_action = 'upsert_extra_charge' THEN
+    v_item := p_payload->'extraCharge';
+    v_id := COALESCE(NULLIF(v_item->>'id', ''), 'ec-' || replace(gen_random_uuid()::text, '-', ''));
+    INSERT INTO public.extra_charges (id, title, amount_per_apartment, due_date, note, is_active)
+    VALUES (
+      v_id,
+      v_item->>'title',
+      GREATEST(0, (v_item->>'amountPerApartment')::numeric),
+      COALESCE(NULLIF(v_item->>'dueDate', ''), to_char(NOW(), 'YYYY-MM-DD')),
+      COALESCE(v_item->>'note', ''),
+      COALESCE((v_item->>'isActive')::boolean, TRUE)
+    )
+    ON CONFLICT (id) DO UPDATE SET
+      title = EXCLUDED.title,
+      amount_per_apartment = EXCLUDED.amount_per_apartment,
+      due_date = EXCLUDED.due_date,
+      note = EXCLUDED.note,
+      is_active = EXCLUDED.is_active;
+
+  ELSIF p_action = 'delete_extra_charge' THEN
+    DELETE FROM public.extra_charges WHERE id = p_payload->>'extraChargeId';
 
   ELSIF p_action = 'upsert_expense' THEN
     v_item := p_payload->'expense';

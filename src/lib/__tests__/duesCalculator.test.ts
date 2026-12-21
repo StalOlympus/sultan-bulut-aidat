@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { calculateDuesState } from '../duesCalculator';
-import { Apartment, Expense, MonthlyPeriod, Payment } from '../../types';
+import { Apartment, Expense, ExtraCharge, MonthlyPeriod, Payment } from '../../types';
 
 const apartments: Apartment[] = [
   { id: 'a1', block: '', number: '1', sortOrder: 1, residentInitials: 'A. Y.', isActive: true },
@@ -58,5 +58,52 @@ describe('calculateDuesState', () => {
     expect(calc.cash.totalUnpaidExpenses).toBe(500);
     expect(calc.cash.currentCashBalance).toBe(14000);
     expect(calc.cash.projectedCashBalance).toBe(13500);
+  });
+
+  it('tracks extra charges separately from monthly dues FIFO while including them in cash balance', () => {
+    const extraCharges: ExtraCharge[] = [
+      {
+        id: 'ec1',
+        title: 'Kuyu Motor ve Asansör Ekstra Gider',
+        amountPerApartment: 900,
+        dueDate: '2026-12-25',
+        isActive: true,
+        createdAt: '2026-12-01T10:00:00Z',
+      },
+    ];
+    const payments: Payment[] = [
+      // Daire 1: Aralık aidatı + ekstra tam (900)
+      { id: 'p1', apartmentId: 'a1', amount: 1500, paymentDate: '2026-12-02', method: 'havale', targetMonthKey: '2026-12', createdAt: '2026-12-02T10:00:00Z' },
+      { id: 'p2', apartmentId: 'a1', amount: 900, paymentDate: '2026-12-03', method: 'havale', extraChargeId: 'ec1', createdAt: '2026-12-03T10:00:00Z' },
+      // Daire 2: sadece ekstra için 150 kısmi ödeme (aylık aidata karışmamalı!)
+      { id: 'p3', apartmentId: 'a2', amount: 150, paymentDate: '2026-12-04', method: 'havale', extraChargeId: 'ec1', createdAt: '2026-12-04T10:00:00Z' },
+    ];
+
+    const calc = calculateDuesState(apartments, periods, payments, [], [], 5000, '2026-12', 1500, extraCharges);
+
+    expect(calc.extraSummaries).toHaveLength(1);
+    const ecSum = calc.extraSummaries[0];
+    expect(ecSum.totalExpected).toBe(2700);
+    expect(ecSum.totalCollected).toBe(1050);
+    expect(ecSum.paidCount).toBe(1);
+    expect(ecSum.partialCount).toBe(1);
+    expect(ecSum.unpaidCount).toBe(1);
+
+    // Daire 2 ekstra ödemesi aylık aidata yansımamalı
+    const d2 = calc.apartmentSummaries.find((s) => s.apartment.id === 'a2')!;
+    expect(d2.status).toBe('unpaid');
+    expect(d2.paidAmount).toBe(0);
+    expect(d2.extraDebtTotal).toBe(750);
+
+    // Daire 1 ekstra borcu yok, aylık aidatı ödendi
+    const d1 = calc.apartmentSummaries.find((s) => s.apartment.id === 'a1')!;
+    expect(d1.status).toBe('paid');
+    expect(d1.extraDebtTotal).toBe(0);
+
+    // Kasa: 5000 + 1500 + 900 + 150 = 7550
+    expect(calc.cash.totalCollected).toBe(2550);
+    expect(calc.cash.currentCashBalance).toBe(7550);
+    // Bu ay toplanan aylık aidat yalnızca 1500
+    expect(calc.cash.monthCollected).toBe(1500);
   });
 });

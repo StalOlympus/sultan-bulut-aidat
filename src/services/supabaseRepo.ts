@@ -2,6 +2,15 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { AppState, MediaBlob } from '../types';
 import { SiteRepository, SubmitReceiptPayload } from './localRepo';
 
+function normalizeState(raw: AppState): AppState {
+  return {
+    ...raw,
+    extraCharges: Array.isArray(raw?.extraCharges) ? raw.extraCharges : [],
+    expenseTemplates: Array.isArray(raw?.expenseTemplates) ? raw.expenseTemplates : [],
+    pendingReceipts: Array.isArray(raw?.pendingReceipts) ? raw.pendingReceipts : [],
+  };
+}
+
 export class SupabaseRepository implements SiteRepository {
   mode: 'supabase' = 'supabase';
   private client: SupabaseClient;
@@ -29,7 +38,7 @@ export class SupabaseRepository implements SiteRepository {
       p_pin: pin.trim(),
     });
     if (error) throw new Error(error.message || 'Site verileri alınamadı.');
-    return data as AppState;
+    return normalizeState(data as AppState);
   }
 
   async getInvoiceBlob(pin: string, blobId: string): Promise<MediaBlob | null> {
@@ -54,7 +63,7 @@ export class SupabaseRepository implements SiteRepository {
       p_password: password,
     });
     if (error) throw new Error(error.message || 'Yönetici girişi başarısız.');
-    return data as AppState;
+    return normalizeState(data as AppState);
   }
 
   async adminGetBlob(password: string, blobId: string): Promise<MediaBlob | null> {
@@ -77,6 +86,6 @@ export class SupabaseRepository implements SiteRepository {
       p_payload: payload,
     });
     if (error) throw new Error(error.message || 'İşlem kaydedilemedi.');
-    return data as AppState;
+    return normalizeState(data as AppState);
   }
 }

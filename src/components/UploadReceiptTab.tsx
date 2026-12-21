@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { Apartment, ReceiptParseResult, SessionRole } from '../types';
+import { Apartment, ExtraCharge, ReceiptParseResult, SessionRole } from '../types';
 import { analyzeReceiptFile } from '../lib/receiptParser';
 import {
   formatApartmentLabel,
@@ -19,14 +19,17 @@ import {
 interface UploadReceiptTabProps {
   role: SessionRole;
   apartments: Apartment[];
+  extraCharges: ExtraCharge[];
   selectedMonthKey: string;
   expectedDues: number;
   defaultApartmentId: string | null;
+  defaultExtraChargeId?: string | null;
   onSubmitReceipt: (payload: {
     apartmentId: string | null;
     declaredAmount: number | null;
     paymentDate: string | null;
     targetMonthKey: string | null;
+    extraChargeId: string | null;
     payerName: string;
     note: string;
     analysis: ReceiptParseResult | null;
@@ -37,12 +40,15 @@ interface UploadReceiptTabProps {
 export const UploadReceiptTab: React.FC<UploadReceiptTabProps> = ({
   role,
   apartments,
+  extraCharges,
   selectedMonthKey,
   expectedDues,
   defaultApartmentId,
+  defaultExtraChargeId = null,
   onSubmitReceipt,
 }) => {
   const [apartmentId, setApartmentId] = useState<string>(defaultApartmentId || '');
+  const [extraChargeId, setExtraChargeId] = useState<string>(defaultExtraChargeId || '');
   const [amount, setAmount] = useState<string>(expectedDues > 0 ? String(expectedDues) : '');
   const [paymentDate, setPaymentDate] = useState<string>(getTodayISO());
   const [payerName, setPayerName] = useState('');
@@ -67,6 +73,18 @@ export const UploadReceiptTab: React.FC<UploadReceiptTabProps> = ({
     }
   }, [defaultApartmentId, apartmentId]);
 
+  useEffect(() => {
+    if (defaultExtraChargeId) {
+      setExtraChargeId(defaultExtraChargeId);
+      const found = extraCharges.find((x) => x.id === defaultExtraChargeId);
+      if (found) setAmount(String(found.amountPerApartment));
+    }
+  }, [defaultExtraChargeId, extraCharges]);
+
+  const activeExtras = extraCharges.filter((x) => x.isActive !== false);
+  const selectedExtra = activeExtras.find((x) => x.id === extraChargeId) || null;
+  const effectiveExpected = selectedExtra ? selectedExtra.amountPerApartment : expectedDues;
+
   const handleFilePick = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     if (!file) return;
@@ -81,7 +99,7 @@ export const UploadReceiptTab: React.FC<UploadReceiptTabProps> = ({
       const result = await analyzeReceiptFile(
         file,
         apartments,
-        expectedDues,
+        effectiveExpected,
         (label, pct) => {
           setProgressLabel(label);
           setProgressPct(pct);
@@ -127,7 +145,8 @@ export const UploadReceiptTab: React.FC<UploadReceiptTabProps> = ({
         apartmentId: apartmentId || null,
         declaredAmount: numAmount && Number.isFinite(numAmount) ? numAmount : null,
         paymentDate: paymentDate || null,
-        targetMonthKey: selectedMonthKey,
+        targetMonthKey: extraChargeId ? null : selectedMonthKey,
+        extraChargeId: extraChargeId || null,
         payerName: payerName.trim(),
         note: note.trim(),
         analysis,
@@ -209,6 +228,32 @@ export const UploadReceiptTab: React.FC<UploadReceiptTabProps> = ({
               </option>
             ))}
         </select>
+        {activeExtras.length > 0 && (
+          <div className="pt-2">
+            <label htmlFor="upload-type" className="mb-1 block text-xs font-bold text-[#526071]">
+              Ödeme Türü
+            </label>
+            <select
+              id="upload-type"
+              value={extraChargeId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setExtraChargeId(nextId);
+                const found = activeExtras.find((x) => x.id === nextId);
+                if (found) setAmount(String(found.amountPerApartment));
+                else if (expectedDues > 0) setAmount(String(expectedDues));
+              }}
+              className="min-h-[48px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm font-bold text-[#182230]"
+            >
+              <option value="">Aylık Aidat ({formatTRY(expectedDues)})</option>
+              {activeExtras.map((ec) => (
+                <option key={ec.id} value={ec.id}>
+                  Ekstra: {ec.title} ({formatTRY(ec.amountPerApartment)})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {/* Adım 2: Dosya Yükle & Yerel Analiz */}

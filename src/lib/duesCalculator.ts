@@ -1,10 +1,14 @@
 import {
   Apartment,
   ApartmentDuesSummary,
+  ApartmentExtraBreakdown,
   ApartmentMonthBreakdown,
   CalculatedDuesState,
   DuesStatus,
   Expense,
+  ExtraCharge,
+  ExtraChargeApartmentStatus,
+  ExtraChargeSummary,
   MonthlyPeriod,
   Payment,
   PendingReceipt,
@@ -25,11 +29,15 @@ export function calculateDuesState(
   pendingReceipts: PendingReceipt[],
   openingCashBalance: number,
   selectedMonthKey: string,
-  defaultDuesAmount = 0
+  defaultDuesAmount = 0,
+  extraCharges: ExtraCharge[] = []
 ): CalculatedDuesState {
   const activeApartments = sortApartments(apartments.filter((a) => a.isActive));
+  const activeExtras = [...extraCharges]
+    .filter((ec) => ec.isActive !== false)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.createdAt.localeCompare(b.createdAt));
 
-  // Tüm dönemleri kronolojik sırala (seçili ay dönem listesinde yoksa varsayılan aidatla sanal dahil etme: sadece dönemleri koru)
+  // Tüm dönemleri kronolojik sırala
   const periodMap = new Map<string, MonthlyPeriod>();
   for (const p of periods) {
     periodMap.set(p.monthKey, p);
@@ -42,19 +50,27 @@ export function calculateDuesState(
     ? selectedPeriod.duesAmount
     : defaultDuesAmount;
 
-  // Onay bekleyen dekontları daire bazlı say
+  // Onay bekleyen dekontları aidat / ekstra bazlı say
   const pendingByApt = new Map<string, number>();
+  const pendingByExtraApt = new Map<string, number>();
   let totalPendingReceipts = 0;
+
   for (const r of pendingReceipts) {
     if (r.status !== 'pending') continue;
     totalPendingReceipts += 1;
     if (r.apartmentId) {
-      pendingByApt.set(r.apartmentId, (pendingByApt.get(r.apartmentId) || 0) + 1);
+      if (r.extraChargeId) {
+        const key = `${r.extraChargeId}::${r.apartmentId}`;
+        pendingByExtraApt.set(key, (pendingByExtraApt.get(key) || 0) + 1);
+      } else {
+        pendingByApt.set(r.apartmentId, (pendingByApt.get(r.apartmentId) || 0) + 1);
+      }
     }
   }
 
-  // Ödemeleri daire bazında grupla ve kronolojik sırala
-  const paymentsByApt = new Map<string, Payment[]>();
+  // Ödemeleri aylık aidat vs ekstra ödeme olarak ayır (ikisi de kasaya dahildir)
+  const duesPaymentsByApt = new Map<string, Payment[]>();
+  const extraPaidByKey = new Map<string, number>();
   let totalCollected = 0;
   let monthCollected = 0;
 
@@ -62,25 +78,76 @@ export function calculateDuesState(
     const amt = round2(pay.amount);
     if (amt <= 0) continue;
     totalCollected = round2(totalCollected + amt);
+
+    if (pay.extraChargeId) {
+      const key = `${pay.extraChargeId}::${pay.apartmentId}`;
+      extraPaidByKey.set(key, round2((extraPaidByKey.get(key) || 0) + amt));
+      continue;
+    }
+
     if (
       pay.targetMonthKey === selectedMonthKey ||
       (!pay.targetMonthKey && pay.paymentDate.startsWith(selectedMonthKey))
     ) {
       monthCollected = round2(monthCollected + amt);
     }
-    const list = paymentsByApt.get(pay.apartmentId) || [];
+    const list = duesPaymentsByApt.get(pay.apartmentId) || [];
     list.push(pay);
-    paymentsByApt.set(pay.apartmentId, list);
+    duesPaymentsByApt.set(pay.apartmentId, list);
   }
 
-  // Her daire için dönem bakiyelerini hesapla
+  // Ekstra ödemelerin özetleri
+  const extraSummaries: ExtraChargeSummary[] = activeExtras.map((ec) => {
+    let totalExpected = 0;
+    let ecCollected = 0;
+    let ecPaidCount = 0;
+    let ecPartialCount = 0;
+    let ecUnpaidCount = 0;
+
+    const aptStatuses: ExtraChargeApartmentStatus[] = activeApartments.map((apt) => {
+      const due = Math.max(0, round2(ec.amountPerApartment));
+      const key = `${ec.id}::${apt.id}`;
+      const paid = Math.max(0, round2(extraPaidByKey.get(key) || 0));
+      const rem = Math.max(0, round2(due - paid));
+
+      let status: DuesStatus = 'unpaid';
+      if (due <= EPS || rem <= EPS) status = 'paid';
+      else if (paid > EPS) status = 'partial';
+
+      totalExpected = round2(totalExpected + due);
+      ecCollected = round2(ecCollected + paid);
+      if (status === 'paid') ecPaidCount += 1;
+      else if (status === 'partial') ecPartialCount += 1;
+      else ecUnpaidCount += 1;
+
+      return {
+        apartment: apt,
+        dueAmount: due,
+        paidAmount: paid,
+        remainingAmount: rem,
+        status,
+        hasPendingReceipt: (pendingByExtraApt.get(key) || 0) > 0,
+      };
+    });
+
+    return {
+      extraCharge: ec,
+      totalExpected,
+      totalCollected: ecCollected,
+      paidCount: ecPaidCount,
+      partialCount: ecPartialCount,
+      unpaidCount: ecUnpaidCount,
+      apartments: aptStatuses,
+    };
+  });
+
+  // Her daire için aylık aidat bakiyelerini hesapla
   const apartmentSummaries: ApartmentDuesSummary[] = [];
   let paidCount = 0;
   let partialCount = 0;
   let unpaidCount = 0;
   let monthExpected = 0;
 
-  // Dağıtım için geçerli ay anahtarları listesi (tanımlı dönemler; seçili ay yoksa sona eklenir)
   const timelinePeriods: MonthlyPeriod[] = periodMap.has(selectedMonthKey)
     ? sortedPeriods
     : [...sortedPeriods, { monthKey: selectedMonthKey, duesAmount: selectedMonthDueDefault }].sort(
@@ -96,13 +163,13 @@ export function calculateDuesState(
       paidByMonth.set(p.monthKey, 0);
     }
 
-    const aptPayments = (paymentsByApt.get(apt.id) || []).sort((a, b) => {
+    const aptPayments = (duesPaymentsByApt.get(apt.id) || []).sort((a, b) => {
       const dCmp = a.paymentDate.localeCompare(b.paymentDate);
       if (dCmp !== 0) return dCmp;
       return a.createdAt.localeCompare(b.createdAt);
     });
 
-    // 1. Aşama: Belirli bir hedef ayı olan ödemeleri önce o aya uygula, artanını havuzda tut
+    // 1. Aşama: Hedef ayı belirtilmiş ödemeler
     const targetedLeftovers: number[] = [];
     const generalPayments: number[] = [];
 
@@ -125,7 +192,7 @@ export function calculateDuesState(
       }
     }
 
-    // 2. Aşama: Genel ödemeleri ve hedef aydan artan tutarları en eski ödenmemiş aydan ileriye FIFO dağıt
+    // 2. Aşama: Genel ödemeler + artanlar FIFO olarak en eski ödenmemiş aydan ileriye dağıtılır
     let fifoPool = round2(
       [...generalPayments, ...targetedLeftovers].reduce((sum, x) => sum + x, 0)
     );
@@ -141,7 +208,6 @@ export function calculateDuesState(
       fifoPool = round2(fifoPool - applied);
     }
 
-    // Ay bazlı kırılım
     const monthlyBreakdown: ApartmentMonthBreakdown[] = timelinePeriods.map((p) => {
       const due = dueByMonth.get(p.monthKey) || 0;
       const paid = Math.min(due, paidByMonth.get(p.monthKey) || 0);
@@ -166,7 +232,6 @@ export function calculateDuesState(
       status: selectedMonthDueDefault <= EPS ? 'paid' : 'unpaid',
     };
 
-    // Seçili aya kadar (dahil) toplam borç ve ödenmemiş ay sayısı
     let totalDebtUpToMonth = 0;
     let unpaidMonthsCount = 0;
     for (const b of monthlyBreakdown) {
@@ -175,6 +240,23 @@ export function calculateDuesState(
         if (b.remainingAmount > EPS) unpaidMonthsCount += 1;
       }
     }
+
+    // Dairenin ekstra ödeme kırılımı
+    const extraBreakdown: ApartmentExtraBreakdown[] = extraSummaries.map((es) => {
+      const found = es.apartments.find((x) => x.apartment.id === apt.id);
+      return {
+        extraChargeId: es.extraCharge.id,
+        title: es.extraCharge.title,
+        dueAmount: found?.dueAmount ?? es.extraCharge.amountPerApartment,
+        paidAmount: found?.paidAmount ?? 0,
+        remainingAmount: found?.remainingAmount ?? es.extraCharge.amountPerApartment,
+        status: found?.status ?? 'unpaid',
+        hasPendingReceipt: found?.hasPendingReceipt ?? false,
+      };
+    });
+    const extraDebtTotal = round2(
+      extraBreakdown.reduce((sum, x) => sum + x.remainingAmount, 0)
+    );
 
     monthExpected = round2(monthExpected + selectedBreakdown.dueAmount);
     if (selectedBreakdown.status === 'paid') paidCount += 1;
@@ -194,6 +276,8 @@ export function calculateDuesState(
       unpaidMonthsCount,
       advanceCredit: fifoPool > EPS ? fifoPool : 0,
       monthlyBreakdown,
+      extraDebtTotal,
+      extraBreakdown,
     });
   }
 
@@ -225,6 +309,7 @@ export function calculateDuesState(
   return {
     selectedMonthKey,
     apartmentSummaries,
+    extraSummaries,
     cash: {
       openingCashBalance: opening,
       totalCollected,
