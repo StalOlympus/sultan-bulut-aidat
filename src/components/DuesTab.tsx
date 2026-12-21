@@ -55,6 +55,18 @@ interface DuesTabProps {
     payerName: string;
     note: string;
   }) => Promise<void>;
+  onBulkAddPayments: (
+    payments: Array<{
+      apartmentId: string;
+      amount: number;
+      paymentDate: string;
+      method: PaymentMethod;
+      targetMonthKey: string | null;
+      extraChargeId: string | null;
+      payerName: string;
+      note: string;
+    }>
+  ) => Promise<void>;
   onDeletePayment: (paymentId: string) => Promise<void>;
   onSaveExtraCharge: (extraCharge: {
     id?: string;
@@ -80,6 +92,7 @@ export const DuesTab: React.FC<DuesTabProps> = ({
   onGoToUpload,
   onCopyText,
   onAddPayment,
+  onBulkAddPayments,
   onDeletePayment,
   onSaveExtraCharge,
   onDeleteExtraCharge,
@@ -105,6 +118,9 @@ export const DuesTab: React.FC<DuesTabProps> = ({
   const [payMethod, setPayMethod] = useState<PaymentMethod>('nakit');
   const [payTargetMonth, setPayTargetMonth] = useState<string>(calc.selectedMonthKey);
   const [payExtraChargeId, setPayExtraChargeId] = useState<string>('');
+  const [payCombinedMode, setPayCombinedMode] = useState(false);
+  const [splitDuesAmount, setSplitDuesAmount] = useState('');
+  const [splitExtraAmounts, setSplitExtraAmounts] = useState<Record<string, string>>({});
   const [payNote, setPayNote] = useState('');
   const [savingPay, setSavingPay] = useState(false);
 
@@ -162,6 +178,24 @@ export const DuesTab: React.FC<DuesTabProps> = ({
     });
   }, [activeExtraSummary, blockFilter, statusFilter]);
 
+  const initCombinedFields = (aptId: string) => {
+    const aptSum = calc.apartmentSummaries.find((s) => s.apartment.id === aptId);
+    const duesRem = aptSum
+      ? aptSum.remainingAmount > 0
+        ? aptSum.remainingAmount
+        : aptSum.dueAmount
+      : settings.defaultDuesAmount;
+    setSplitDuesAmount(String(duesRem));
+    const map: Record<string, string> = {};
+    for (const es of calc.extraSummaries) {
+      const found = es.apartments.find((a) => a.apartment.id === aptId);
+      map[es.extraCharge.id] = String(
+        found && found.remainingAmount > 0 ? found.remainingAmount : 0
+      );
+    }
+    setSplitExtraAmounts(map);
+  };
+
   const openQuickPay = (summary: ApartmentDuesSummary) => {
     const suggested =
       summary.remainingAmount > 0 ? summary.remainingAmount : summary.dueAmount || settings.defaultDuesAmount;
@@ -178,6 +212,8 @@ export const DuesTab: React.FC<DuesTabProps> = ({
     setPayMethod('nakit');
     setPayTargetMonth(calc.selectedMonthKey);
     setPayExtraChargeId('');
+    setPayCombinedMode(false);
+    initCombinedFields(summary.apartment.id);
     setPayNote('Elden / nakit teslim');
   };
 
@@ -196,16 +232,63 @@ export const DuesTab: React.FC<DuesTabProps> = ({
     setPayMethod('havale');
     setPayTargetMonth('AUTO');
     setPayExtraChargeId(extraCharge.id);
+    setPayCombinedMode(false);
+    initCombinedFields(item.apartment.id);
     setPayNote(extraCharge.title);
   };
 
   const submitQuickPay = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickPayApt) return;
-    const amt = Number(payAmount.replace(',', '.'));
-    if (!Number.isFinite(amt) || amt <= 0) return;
     setSavingPay(true);
     try {
+      if (payCombinedMode) {
+        const batch: Array<{
+          apartmentId: string;
+          amount: number;
+          paymentDate: string;
+          method: PaymentMethod;
+          targetMonthKey: string | null;
+          extraChargeId: string | null;
+          payerName: string;
+          note: string;
+        }> = [];
+        const dAmt = Number(splitDuesAmount.replace(',', '.'));
+        if (Number.isFinite(dAmt) && dAmt > 0) {
+          batch.push({
+            apartmentId: quickPayApt.apartmentId,
+            amount: dAmt,
+            paymentDate: payDate,
+            method: payMethod,
+            targetMonthKey: payTargetMonth === 'AUTO' ? null : payTargetMonth,
+            extraChargeId: null,
+            payerName: quickPayApt.payerName,
+            note: payNote.trim() || 'Birleşik ödeme (Aidat)',
+          });
+        }
+        for (const es of calc.extraSummaries) {
+          const eAmt = Number((splitExtraAmounts[es.extraCharge.id] || '').replace(',', '.'));
+          if (Number.isFinite(eAmt) && eAmt > 0) {
+            batch.push({
+              apartmentId: quickPayApt.apartmentId,
+              amount: eAmt,
+              paymentDate: payDate,
+              method: payMethod,
+              targetMonthKey: null,
+              extraChargeId: es.extraCharge.id,
+              payerName: quickPayApt.payerName,
+              note: payNote.trim() || `Birleşik ödeme (${es.extraCharge.title})`,
+            });
+          }
+        }
+        if (batch.length === 0) return;
+        await onBulkAddPayments(batch);
+        setQuickPayApt(null);
+        return;
+      }
+
+      const amt = Number(payAmount.replace(',', '.'));
+      if (!Number.isFinite(amt) || amt <= 0) return;
       const isExtra = Boolean(payExtraChargeId);
       await onAddPayment({
         apartmentId: quickPayApt.apartmentId,
@@ -1104,51 +1187,142 @@ export const DuesTab: React.FC<DuesTabProps> = ({
             </div>
 
             {extraCharges.filter((x) => x.isActive !== false).length > 0 && (
-              <div>
-                <label className="mb-1 block text-xs font-bold text-[#526071]">Ödeme Türü</label>
-                <select
-                  value={payExtraChargeId}
-                  onChange={(e) => setPayExtraChargeId(e.target.value)}
-                  className="min-h-[48px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm font-bold text-[#182230]"
-                >
-                  <option value="">Aylık Aidat</option>
-                  {extraCharges
-                    .filter((x) => x.isActive !== false)
-                    .map((ec) => (
-                      <option key={ec.id} value={ec.id}>
-                        Ekstra: {ec.title} ({formatTRY(ec.amountPerApartment)})
-                      </option>
-                    ))}
-                </select>
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F8F7F4] p-1 border border-[#E2DFD7]">
+                  <button
+                    type="button"
+                    onClick={() => setPayCombinedMode(false)}
+                    className={`min-h-[40px] rounded-lg text-xs font-extrabold transition ${
+                      !payCombinedMode ? 'bg-[#0F4C5C] text-white' : 'text-[#526071]'
+                    }`}
+                  >
+                    Tek Kalem
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayCombinedMode(true);
+                      initCombinedFields(quickPayApt.apartmentId);
+                    }}
+                    className={`min-h-[40px] rounded-lg text-xs font-extrabold transition ${
+                      payCombinedMode ? 'bg-[#0F4C5C] text-white' : 'text-[#526071]'
+                    }`}
+                  >
+                    Aidat + Ekstra Birlikte
+                  </button>
+                </div>
+
+                {!payCombinedMode && (
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#526071]">Ödeme Türü</label>
+                    <select
+                      value={payExtraChargeId}
+                      onChange={(e) => setPayExtraChargeId(e.target.value)}
+                      className="min-h-[48px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm font-bold text-[#182230]"
+                    >
+                      <option value="">Aylık Aidat</option>
+                      {extraCharges
+                        .filter((x) => x.isActive !== false)
+                        .map((ec) => (
+                          <option key={ec.id} value={ec.id}>
+                            Ekstra: {ec.title} ({formatTRY(ec.amountPerApartment)})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-bold text-[#526071]">Tutar (₺)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="1"
-                  required
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                  className="min-h-[48px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-base font-bold text-[#182230]"
-                />
+            {payCombinedMode ? (
+              <div className="space-y-2.5 rounded-2xl border border-[#E2DFD7] bg-[#F8F7F4] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#182230]">
+                    Aylık Aidat ({formatShortMonthLabel(calc.selectedMonthKey)})
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={splitDuesAmount}
+                    onChange={(e) => setSplitDuesAmount(e.target.value)}
+                    className="min-h-[42px] w-28 rounded-xl border border-[#D6D3C8] bg-white px-2.5 text-right text-sm font-bold"
+                  />
+                </div>
+                {calc.extraSummaries.map((es) => (
+                  <div key={es.extraCharge.id} className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-bold text-[#182230]">
+                      Ekstra: {es.extraCharge.title}
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={splitExtraAmounts[es.extraCharge.id] ?? '0'}
+                      onChange={(e) =>
+                        setSplitExtraAmounts((prev) => ({
+                          ...prev,
+                          [es.extraCharge.id]: e.target.value,
+                        }))
+                      }
+                      className="min-h-[42px] w-28 rounded-xl border border-[#D6D3C8] bg-white px-2.5 text-right text-sm font-bold"
+                    />
+                  </div>
+                ))}
+                <div className="flex items-center justify-between border-t border-[#E2DFD7] pt-2 text-sm font-extrabold text-[#15803D] tabular-nums">
+                  <span>Toplam:</span>
+                  <span>
+                    {formatTRY(
+                      (Number(splitDuesAmount.replace(',', '.')) || 0) +
+                        calc.extraSummaries.reduce(
+                          (sum, es) =>
+                            sum +
+                            (Number((splitExtraAmounts[es.extraCharge.id] || '0').replace(',', '.')) ||
+                              0),
+                          0
+                        )
+                    )}
+                  </span>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-[#526071]">Tarih</label>
+                  <input
+                    type="date"
+                    required
+                    value={payDate}
+                    onChange={(e) => setPayDate(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-[#D6D3C8] bg-white px-3 text-sm font-semibold"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-bold text-[#526071]">Tarih</label>
-                <input
-                  type="date"
-                  required
-                  value={payDate}
-                  onChange={(e) => setPayDate(e.target.value)}
-                  className="min-h-[48px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm font-semibold text-[#182230]"
-                />
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-[#526071]">Tutar (₺)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="1"
+                    required
+                    value={payAmount}
+                    onChange={(e) => setPayAmount(e.target.value)}
+                    className="min-h-[48px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-base font-bold text-[#182230]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-[#526071]">Tarih</label>
+                  <input
+                    type="date"
+                    required
+                    value={payDate}
+                    onChange={(e) => setPayDate(e.target.value)}
+                    className="min-h-[48px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm font-semibold text-[#182230]"
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
-            <div className={`grid gap-3 ${payExtraChargeId ? 'grid-cols-1' : 'grid-cols-2'}`}>
+            <div className={`grid gap-3 ${payExtraChargeId && !payCombinedMode ? 'grid-cols-1' : 'grid-cols-2'}`}>
               <div>
                 <label className="mb-1 block text-xs font-bold text-[#526071]">Ödeme Şekli</label>
                 <select
@@ -1161,9 +1335,9 @@ export const DuesTab: React.FC<DuesTabProps> = ({
                   <option value="ekstre">Banka Ekstresi</option>
                 </select>
               </div>
-              {!payExtraChargeId && (
+              {(!payExtraChargeId || payCombinedMode) && (
                 <div>
-                  <label className="mb-1 block text-xs font-bold text-[#526071]">Hangi Ay İçin?</label>
+                  <label className="mb-1 block text-xs font-bold text-[#526071]">Aidat İçin Ay</label>
                   <select
                     value={payTargetMonth}
                     onChange={(e) => setPayTargetMonth(e.target.value)}

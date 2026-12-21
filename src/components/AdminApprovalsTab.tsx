@@ -14,6 +14,7 @@ import {
   ExtraCharge,
   ParsedStatementRow,
   Payment,
+  PaymentSplitItem,
   PendingReceipt,
 } from '../types';
 import {
@@ -40,6 +41,7 @@ interface AdminApprovalsTabProps {
     paymentDate: string;
     targetMonthKey: string | null;
     extraChargeId: string | null;
+    splits?: PaymentSplitItem[] | null;
     payerName: string;
     note: string;
   }) => Promise<void>;
@@ -64,6 +66,9 @@ interface ReceiptDraft {
   paymentDate: string;
   targetMonthKey: string;
   extraChargeId: string;
+  splitMode: boolean;
+  splitDues: string;
+  splitExtras: Record<string, string>;
 }
 
 export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
@@ -100,12 +105,25 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
 
   const getDraft = (r: PendingReceipt): ReceiptDraft => {
     if (drafts[r.id]) return drafts[r.id];
+    const hasAlloc = Array.isArray(r.allocations) && r.allocations.length > 1;
+    const duesAlloc = hasAlloc ? r.allocations!.find((a) => a.kind === 'dues') : undefined;
+    const splitExtras: Record<string, string> = {};
+    if (hasAlloc) {
+      for (const a of r.allocations!) {
+        if (a.kind === 'extra' && a.extraChargeId) {
+          splitExtras[a.extraChargeId] = String(a.amount);
+        }
+      }
+    }
     return {
       apartmentId: r.apartmentId || r.analysis?.detectedApartmentId || '',
       amount: String(r.declaredAmount ?? r.analysis?.amount ?? expectedDues ?? ''),
       paymentDate: r.paymentDate || r.analysis?.paymentDate || getTodayISO(),
       targetMonthKey: r.targetMonthKey || selectedMonthKey,
       extraChargeId: r.extraChargeId || '',
+      splitMode: hasAlloc,
+      splitDues: duesAlloc ? String(duesAlloc.amount) : '',
+      splitExtras,
     };
   };
 
@@ -118,11 +136,52 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
 
   const handleApprove = async (r: PendingReceipt) => {
     const d = getDraft(r);
-    const numAmt = Number(d.amount.replace(',', '.'));
     if (!d.apartmentId) {
       alert('Lütfen önce daire seçin.');
       return;
     }
+
+    if (d.splitMode) {
+      const splits: PaymentSplitItem[] = [];
+      const duesVal = Number(d.splitDues.replace(',', '.'));
+      if (Number.isFinite(duesVal) && duesVal > 0) {
+        splits.push({
+          kind: 'dues',
+          amount: duesVal,
+          targetMonthKey: d.targetMonthKey === 'AUTO' ? null : d.targetMonthKey,
+        });
+      }
+      for (const ec of activeExtras) {
+        const val = Number((d.splitExtras[ec.id] || '').replace(',', '.'));
+        if (Number.isFinite(val) && val > 0) {
+          splits.push({ kind: 'extra', amount: val, extraChargeId: ec.id });
+        }
+      }
+      if (splits.length === 0) {
+        alert('Lütfen en az bir kalem için tutar girin.');
+        return;
+      }
+      const total = splits.reduce((sum, s) => sum + s.amount, 0);
+      setBusyId(r.id);
+      try {
+        await onApproveReceipt({
+          receiptId: r.id,
+          apartmentId: d.apartmentId,
+          amount: total,
+          paymentDate: d.paymentDate || getTodayISO(),
+          targetMonthKey: null,
+          extraChargeId: null,
+          splits,
+          payerName: r.payerName || r.analysis?.senderName || '',
+          note: r.note || 'Birleşik dekont onaylandı',
+        });
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+
+    const numAmt = Number(d.amount.replace(',', '.'));
     if (!Number.isFinite(numAmt) || numAmt <= 0) {
       alert('Lütfen geçerli bir tutar girin.');
       return;
@@ -191,18 +250,61 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
     if (selectedStmtRows.length === 0) return;
     setSavingBulk(true);
     try {
-      await onBulkAddPayments(
-        selectedStmtRows.map((r) => ({
-          apartmentId: r.matchedApartmentId!,
-          amount: r.amount,
-          paymentDate: r.paymentDate,
-          method: 'ekstre' as const,
-          targetMonthKey: r.extraChargeId ? null : r.targetMonthKey || null,
-          extraChargeId: r.extraChargeId || null,
-          payerName: r.senderName || '',
-          note: r.description.slice(0, 120),
-        }))
-      );
+      const payload: Array<{
+        apartmentId: string;
+        amount: number;
+        paymentDate: string;
+        method: 'ekstre';
+        targetMonthKey: string | null;
+        extraChargeId: string | null;
+        payerName: string;
+        note: string;
+      }> = [];
+
+      for (const r of selectedStmtRows) {
+        if (r.extraChargeId?.startsWith('SPLIT:') && activeExtras.length > 0) {
+          const targetExtraId = r.extraChargeId.slice(6);
+          const duesPart = Math.min(r.amount, expectedDues > 0 ? expectedDues : r.amount);
+          const extraPart = Math.max(0, Math.round((r.amount - duesPart) * 100) / 100);
+          if (duesPart > 0) {
+            payload.push({
+              apartmentId: r.matchedApartmentId!,
+              amount: duesPart,
+              paymentDate: r.paymentDate,
+              method: 'ekstre',
+              targetMonthKey: r.targetMonthKey || null,
+              extraChargeId: null,
+              payerName: r.senderName || '',
+              note: r.description.slice(0, 120),
+            });
+          }
+          if (extraPart > 0) {
+            payload.push({
+              apartmentId: r.matchedApartmentId!,
+              amount: extraPart,
+              paymentDate: r.paymentDate,
+              method: 'ekstre',
+              targetMonthKey: null,
+              extraChargeId: targetExtraId,
+              payerName: r.senderName || '',
+              note: r.description.slice(0, 120),
+            });
+          }
+        } else {
+          payload.push({
+            apartmentId: r.matchedApartmentId!,
+            amount: r.amount,
+            paymentDate: r.paymentDate,
+            method: 'ekstre',
+            targetMonthKey: r.extraChargeId ? null : r.targetMonthKey || null,
+            extraChargeId: r.extraChargeId || null,
+            payerName: r.senderName || '',
+            note: r.description.slice(0, 120),
+          });
+        }
+      }
+
+      await onBulkAddPayments(payload);
       setStmtRows([]);
       setStmtFileName('');
     } finally {
@@ -294,15 +396,95 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
                     </div>
                   )}
 
-                  {r.receiptBlobId && (
-                    <button
-                      type="button"
-                      onClick={() => onViewReceipt(r.receiptBlobId!, 'Sakin Dekont Önizleme')}
-                      className="flex min-h-[44px] items-center gap-2 rounded-xl border border-[#0F4C5C]/30 bg-[#0F4C5C]/5 px-4 text-sm font-bold text-[#0F4C5C]"
-                    >
-                      <FileImage className="h-4 w-4" />
-                      <span>Dekont Görselini Büyüt</span>
-                    </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {r.receiptBlobId && (
+                      <button
+                        type="button"
+                        onClick={() => onViewReceipt(r.receiptBlobId!, 'Sakin Dekont Önizleme')}
+                        className="flex min-h-[44px] items-center gap-2 rounded-xl border border-[#0F4C5C]/30 bg-[#0F4C5C]/5 px-4 text-sm font-bold text-[#0F4C5C]"
+                      >
+                        <FileImage className="h-4 w-4" />
+                        <span>Dekont Görselini Büyüt</span>
+                      </button>
+                    )}
+                    {activeExtras.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!d.splitMode) {
+                            const totalNum = Number(d.amount.replace(',', '.')) || expectedDues;
+                            const dShare = Math.min(totalNum, expectedDues > 0 ? expectedDues : totalNum);
+                            const rem = Math.max(0, totalNum - dShare);
+                            const firstExtra = activeExtras[0];
+                            updateDraft(r.id, r, {
+                              splitMode: true,
+                              splitDues: String(dShare),
+                              splitExtras: {
+                                [firstExtra.id]: String(rem),
+                              },
+                            });
+                          } else {
+                            updateDraft(r.id, r, { splitMode: false });
+                          }
+                        }}
+                        className="flex min-h-[44px] items-center rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] px-3.5 text-xs font-extrabold text-[#182230]"
+                      >
+                        {d.splitMode ? 'Tek Kaleme Dön' : 'Aidat + Ekstra Olarak Böl'}
+                      </button>
+                    )}
+                  </div>
+
+                  {d.splitMode && (
+                    <div className="space-y-2 rounded-2xl border border-[#0F4C5C]/30 bg-[#0F4C5C]/5 p-3">
+                      <div className="text-xs font-extrabold text-[#0F4C5C]">
+                        Birleşik Ödeme Dağılımı (Tek Dekont)
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#182230]">
+                          Aylık Aidat ({formatShortMonthLabel(selectedMonthKey)})
+                        </span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={d.splitDues}
+                          onChange={(e) => updateDraft(r.id, r, { splitDues: e.target.value })}
+                          className="min-h-[40px] w-28 rounded-xl border border-[#D6D3C8] bg-white px-2.5 text-right text-sm font-bold"
+                        />
+                      </div>
+                      {activeExtras.map((ec) => (
+                        <div key={ec.id} className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-bold text-[#182230]">
+                            Ekstra: {ec.title}
+                          </span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={d.splitExtras[ec.id] ?? '0'}
+                            onChange={(e) =>
+                              updateDraft(r.id, r, {
+                                splitExtras: { ...d.splitExtras, [ec.id]: e.target.value },
+                              })
+                            }
+                            className="min-h-[40px] w-28 rounded-xl border border-[#D6D3C8] bg-white px-2.5 text-right text-sm font-bold"
+                          />
+                        </div>
+                      ))}
+                      <div className="flex items-center justify-between border-t border-[#E2DFD7] pt-1.5 text-xs font-extrabold text-[#15803D] tabular-nums">
+                        <span>Toplam Onaylanacak:</span>
+                        <span>
+                          {formatTRY(
+                            (Number(d.splitDues.replace(',', '.')) || 0) +
+                              activeExtras.reduce(
+                                (sum, ec) =>
+                                  sum + (Number((d.splitExtras[ec.id] || '0').replace(',', '.')) || 0),
+                                0
+                              )
+                          )}
+                        </span>
+                      </div>
+                    </div>
                   )}
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -535,6 +717,11 @@ export const AdminApprovalsTab: React.FC<AdminApprovalsTabProps> = ({
                         {activeExtras.map((ec) => (
                           <option key={ec.id} value={ec.id}>
                             Tür: Ekstra — {ec.title}
+                          </option>
+                        ))}
+                        {activeExtras.map((ec) => (
+                          <option key={`split-${ec.id}`} value={`SPLIT:${ec.id}`}>
+                            Birlikte Böl: Aidat ({formatTRY(expectedDues)}) + {ec.title}
                           </option>
                         ))}
                       </select>

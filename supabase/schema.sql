@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS public.apartments (
 CREATE TABLE IF NOT EXISTS public.monthly_periods (
   month_key TEXT PRIMARY KEY CHECK (month_key ~ '^\d{4}-\d{2}$'),
   dues_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
-  notes TEXT NOT NULL DEFAULT ''
+  notes TEXT NOT NULL DEFAULT '',
+  templates_applied BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 -- 6) Onaylı Ödemeler
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS public.payments (
   method TEXT NOT NULL CHECK (method IN ('havale', 'nakit', 'ekstre')),
   target_month_key TEXT,
   extra_charge_id TEXT,
+  allocations JSONB,
   payer_name TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   receipt_blob_id TEXT,
@@ -80,6 +82,7 @@ CREATE TABLE IF NOT EXISTS public.pending_receipts (
   payment_date TEXT,
   target_month_key TEXT,
   extra_charge_id TEXT,
+  allocations JSONB,
   payer_name TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   receipt_blob_id TEXT,
@@ -214,6 +217,50 @@ BEGIN
 END;
 $$;
 
+-- Yardımcı: Bir ay için aktif sabit gider şablonlarını tek sefer otomatik oluştur
+CREATE OR REPLACE FUNCTION public._ensure_templates_for_month(p_month_key TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_applied BOOLEAN := FALSE;
+  v_default_dues NUMERIC(12,2) := 0;
+  v_tpl RECORD;
+  v_has_active BOOLEAN := FALSE;
+BEGIN
+  IF p_month_key IS NULL OR p_month_key !~ '^\d{4}-\d{2}$' THEN
+    RETURN;
+  END IF;
+  SELECT EXISTS (SELECT 1 FROM public.expense_templates WHERE is_active = TRUE) INTO v_has_active;
+  IF NOT v_has_active THEN RETURN; END IF;
+  SELECT templates_applied INTO v_applied FROM public.monthly_periods WHERE month_key = p_month_key;
+  IF COALESCE(v_applied, FALSE) THEN RETURN; END IF;
+
+  FOR v_tpl IN SELECT * FROM public.expense_templates WHERE is_active = TRUE LOOP
+    IF NOT EXISTS (
+      SELECT 1 FROM public.expenses
+      WHERE month_key = p_month_key
+        AND (template_id = v_tpl.id OR lower(title) = lower(v_tpl.title))
+    ) THEN
+      INSERT INTO public.expenses (id, month_key, title, category, amount, due_date, is_paid, template_id)
+      VALUES (
+        'exp-' || replace(gen_random_uuid()::text, '-', ''),
+        p_month_key, v_tpl.title, v_tpl.category, v_tpl.default_amount,
+        p_month_key || '-' || lpad(LEAST(28, GREATEST(1, v_tpl.due_day_of_month))::text, 2, '0'),
+        FALSE, v_tpl.id
+      );
+    END IF;
+  END LOOP;
+
+  SELECT default_dues_amount INTO v_default_dues FROM public.site_settings WHERE id = 1;
+  INSERT INTO public.monthly_periods (month_key, dues_amount, notes, templates_applied)
+  VALUES (p_month_key, COALESCE(v_default_dues, 0), '', TRUE)
+  ON CONFLICT (month_key) DO UPDATE SET templates_applied = TRUE;
+END;
+$$;
+
 -- Yardımcı: Yönetici için tam state JSON
 CREATE OR REPLACE FUNCTION public._build_admin_state()
 RETURNS JSONB
@@ -244,7 +291,8 @@ AS $$
     ), '[]'::jsonb),
     'periods', COALESCE((
       SELECT jsonb_agg(jsonb_build_object(
-        'monthKey', month_key, 'duesAmount', dues_amount, 'notes', notes
+        'monthKey', month_key, 'duesAmount', dues_amount, 'notes', notes,
+        'templatesApplied', templates_applied
       ) ORDER BY month_key)
       FROM public.monthly_periods
     ), '[]'::jsonb),
@@ -252,7 +300,7 @@ AS $$
       SELECT jsonb_agg(jsonb_build_object(
         'id', id, 'apartmentId', apartment_id, 'amount', amount,
         'paymentDate', payment_date, 'method', method, 'targetMonthKey', target_month_key,
-        'extraChargeId', extra_charge_id,
+        'extraChargeId', extra_charge_id, 'allocations', allocations,
         'payerName', payer_name, 'note', note, 'receiptBlobId', receipt_blob_id,
         'createdAt', created_at
       ) ORDER BY payment_date, created_at)
@@ -262,7 +310,7 @@ AS $$
       SELECT jsonb_agg(jsonb_build_object(
         'id', id, 'apartmentId', apartment_id, 'declaredAmount', declared_amount,
         'paymentDate', payment_date, 'targetMonthKey', target_month_key,
-        'extraChargeId', extra_charge_id,
+        'extraChargeId', extra_charge_id, 'allocations', allocations,
         'payerName', payer_name, 'note', note, 'receiptBlobId', receipt_blob_id,
         'analysis', analysis, 'status', status, 'createdAt', created_at,
         'reviewedAt', reviewed_at
@@ -328,6 +376,8 @@ BEGIN
     RAISE EXCEPTION 'Site kodu (PIN) hatalı.';
   END IF;
 
+  PERFORM public._ensure_templates_for_month(to_char(NOW(), 'YYYY-MM'));
+
   RETURN jsonb_build_object(
     'settings', (
       SELECT jsonb_build_object(
@@ -350,7 +400,8 @@ BEGIN
     ), '[]'::jsonb),
     'periods', COALESCE((
       SELECT jsonb_agg(jsonb_build_object(
-        'monthKey', month_key, 'duesAmount', dues_amount, 'notes', notes
+        'monthKey', month_key, 'duesAmount', dues_amount, 'notes', notes,
+        'templatesApplied', templates_applied
       ) ORDER BY month_key)
       FROM public.monthly_periods
     ), '[]'::jsonb),
@@ -405,6 +456,8 @@ BEGIN
   IF NOT public._check_pin(p_pin) THEN
     RAISE EXCEPTION 'Site kodu (PIN) hatalı.';
   END IF;
+
+  PERFORM public._ensure_templates_for_month(to_char(NOW(), 'YYYY-MM'));
   RETURN (
     SELECT jsonb_build_object(
       'id', id, 'kind', kind, 'dataUrl', data_url,
@@ -432,6 +485,8 @@ BEGIN
     RAISE EXCEPTION 'Site kodu (PIN) hatalı.';
   END IF;
 
+  PERFORM public._ensure_templates_for_month(to_char(NOW(), 'YYYY-MM'));
+
   v_blob := p_payload->'blob';
   IF v_blob IS NOT NULL AND jsonb_typeof(v_blob) = 'object' THEN
     IF length(COALESCE(v_blob->>'dataUrl', '')) > 1500000 THEN
@@ -449,7 +504,7 @@ BEGIN
   END IF;
 
   INSERT INTO public.pending_receipts (
-    id, apartment_id, declared_amount, payment_date, target_month_key, extra_charge_id,
+    id, apartment_id, declared_amount, payment_date, target_month_key, extra_charge_id, allocations,
     payer_name, note, receipt_blob_id, analysis, status
   ) VALUES (
     v_rec_id,
@@ -458,6 +513,7 @@ BEGIN
     NULLIF(p_payload->>'paymentDate', ''),
     NULLIF(p_payload->>'targetMonthKey', ''),
     NULLIF(p_payload->>'extraChargeId', ''),
+    CASE WHEN jsonb_typeof(p_payload->'allocations') = 'array' THEN p_payload->'allocations' ELSE NULL END,
     COALESCE(p_payload->>'payerName', ''),
     COALESCE(p_payload->>'note', ''),
     v_blob_id,
@@ -480,6 +536,8 @@ BEGIN
   IF NOT public._check_admin(p_password) THEN
     RAISE EXCEPTION 'Yönetici şifresi hatalı.';
   END IF;
+
+  PERFORM public._ensure_templates_for_month(to_char(NOW(), 'YYYY-MM'));
   RETURN public._build_admin_state();
 END;
 $$;
@@ -515,6 +573,7 @@ SET search_path = public, extensions
 AS $$
 DECLARE
   v_item JSONB;
+  v_split JSONB;
   v_id TEXT;
   v_blob JSONB;
   v_blob_id TEXT;
@@ -526,6 +585,8 @@ DECLARE
   v_end INT;
   v_n INT;
   v_order INT;
+  v_tpl_id TEXT;
+  v_apply_month TEXT;
 BEGIN
   IF NOT public._check_admin(p_password) THEN
     RAISE EXCEPTION 'Yönetici şifresi hatalı.';
@@ -638,19 +699,39 @@ BEGIN
     SELECT * INTO v_rec FROM public.pending_receipts WHERE id = p_payload->>'receiptId';
     IF FOUND THEN
       UPDATE public.pending_receipts SET status = 'approved', reviewed_at = NOW() WHERE id = v_rec.id;
-      INSERT INTO public.payments (id, apartment_id, amount, payment_date, method, target_month_key, extra_charge_id, payer_name, note, receipt_blob_id)
-      VALUES (
-        'pay-' || replace(gen_random_uuid()::text, '-', ''),
-        COALESCE(NULLIF(p_payload->>'apartmentId', ''), v_rec.apartment_id),
-        COALESCE((p_payload->>'amount')::numeric, v_rec.declared_amount),
-        COALESCE(NULLIF(p_payload->>'paymentDate', ''), v_rec.payment_date, to_char(NOW(), 'YYYY-MM-DD')),
-        'havale',
-        COALESCE(NULLIF(p_payload->>'targetMonthKey', ''), v_rec.target_month_key),
-        CASE WHEN p_payload ? 'extraChargeId' THEN NULLIF(p_payload->>'extraChargeId', '') ELSE v_rec.extra_charge_id END,
-        COALESCE(p_payload->>'payerName', v_rec.payer_name, ''),
-        COALESCE(p_payload->>'note', v_rec.note, 'Dekont onaylandı'),
-        v_rec.receipt_blob_id
-      );
+      IF jsonb_typeof(p_payload->'splits') = 'array' AND jsonb_array_length(p_payload->'splits') > 0 THEN
+        FOR v_split IN SELECT * FROM jsonb_array_elements(p_payload->'splits') LOOP
+          IF COALESCE((v_split->>'amount')::numeric, 0) > 0 THEN
+            INSERT INTO public.payments (id, apartment_id, amount, payment_date, method, target_month_key, extra_charge_id, payer_name, note, receipt_blob_id)
+            VALUES (
+              'pay-' || replace(gen_random_uuid()::text, '-', ''),
+              COALESCE(NULLIF(p_payload->>'apartmentId', ''), v_rec.apartment_id),
+              (v_split->>'amount')::numeric,
+              COALESCE(NULLIF(p_payload->>'paymentDate', ''), v_rec.payment_date, to_char(NOW(), 'YYYY-MM-DD')),
+              'havale',
+              CASE WHEN v_split->>'kind' = 'extra' THEN NULL ELSE NULLIF(v_split->>'targetMonthKey', '') END,
+              CASE WHEN v_split->>'kind' = 'extra' THEN NULLIF(v_split->>'extraChargeId', '') ELSE NULL END,
+              COALESCE(p_payload->>'payerName', v_rec.payer_name, ''),
+              COALESCE(p_payload->>'note', v_rec.note, 'Dekont onaylandı'),
+              v_rec.receipt_blob_id
+            );
+          END IF;
+        END LOOP;
+      ELSE
+        INSERT INTO public.payments (id, apartment_id, amount, payment_date, method, target_month_key, extra_charge_id, payer_name, note, receipt_blob_id)
+        VALUES (
+          'pay-' || replace(gen_random_uuid()::text, '-', ''),
+          COALESCE(NULLIF(p_payload->>'apartmentId', ''), v_rec.apartment_id),
+          COALESCE((p_payload->>'amount')::numeric, v_rec.declared_amount),
+          COALESCE(NULLIF(p_payload->>'paymentDate', ''), v_rec.payment_date, to_char(NOW(), 'YYYY-MM-DD')),
+          'havale',
+          COALESCE(NULLIF(p_payload->>'targetMonthKey', ''), v_rec.target_month_key),
+          CASE WHEN p_payload ? 'extraChargeId' THEN NULLIF(p_payload->>'extraChargeId', '') ELSE v_rec.extra_charge_id END,
+          COALESCE(p_payload->>'payerName', v_rec.payer_name, ''),
+          COALESCE(p_payload->>'note', v_rec.note, 'Dekont onaylandı'),
+          v_rec.receipt_blob_id
+        );
+      END IF;
     END IF;
 
   ELSIF p_action = 'reject_receipt' THEN
@@ -726,9 +807,9 @@ BEGIN
 
   ELSIF p_action = 'upsert_expense_template' THEN
     v_item := p_payload->'template';
-    v_id := COALESCE(NULLIF(v_item->>'id', ''), 'tpl-' || replace(gen_random_uuid()::text, '-', ''));
+    v_tpl_id := COALESCE(NULLIF(v_item->>'id', ''), 'tpl-' || replace(gen_random_uuid()::text, '-', ''));
     INSERT INTO public.expense_templates (id, title, category, default_amount, due_day_of_month, is_active)
-    VALUES (v_id, v_item->>'title', v_item->>'category', (v_item->>'defaultAmount')::numeric, COALESCE((v_item->>'dueDayOfMonth')::int, 15), COALESCE((v_item->>'isActive')::boolean, TRUE))
+    VALUES (v_tpl_id, v_item->>'title', v_item->>'category', (v_item->>'defaultAmount')::numeric, COALESCE((v_item->>'dueDayOfMonth')::int, 15), COALESCE((v_item->>'isActive')::boolean, TRUE))
     ON CONFLICT (id) DO UPDATE SET
       title = EXCLUDED.title,
       category = EXCLUDED.category,
@@ -736,8 +817,27 @@ BEGIN
       due_day_of_month = EXCLUDED.due_day_of_month,
       is_active = EXCLUDED.is_active;
 
+    v_apply_month := p_payload->>'applyToMonthKey';
+    IF v_apply_month ~ '^\d{4}-\d{2}$' AND COALESCE((v_item->>'isActive')::boolean, TRUE) THEN
+      IF NOT EXISTS (
+        SELECT 1 FROM public.expenses
+        WHERE month_key = v_apply_month AND (template_id = v_tpl_id OR lower(title) = lower(v_item->>'title'))
+      ) THEN
+        INSERT INTO public.expenses (id, month_key, title, category, amount, due_date, is_paid, template_id)
+        VALUES (
+          'exp-' || replace(gen_random_uuid()::text, '-', ''),
+          v_apply_month, v_item->>'title', v_item->>'category', (v_item->>'defaultAmount')::numeric,
+          v_apply_month || '-' || lpad(LEAST(28, GREATEST(1, COALESCE((v_item->>'dueDayOfMonth')::int, 15)))::text, 2, '0'),
+          FALSE, v_tpl_id
+        );
+      END IF;
+    END IF;
+
   ELSIF p_action = 'delete_expense_template' THEN
     DELETE FROM public.expense_templates WHERE id = p_payload->>'templateId';
+
+  ELSIF p_action = 'ensure_month_templates' THEN
+    PERFORM public._ensure_templates_for_month(p_payload->>'monthKey');
 
   ELSIF p_action = 'copy_templates_to_month' THEN
     v_month := p_payload->>'monthKey';
@@ -783,6 +883,7 @@ END;
 $$;
 
 -- İç yardımcı fonksiyonları anon'dan gizle, yalnızca RPC'lere izin ver
+REVOKE ALL ON FUNCTION public._ensure_templates_for_month(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._check_pin(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._check_admin(TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._build_admin_state() FROM PUBLIC, anon, authenticated;

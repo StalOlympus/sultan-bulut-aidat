@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { Apartment, ExtraCharge, ReceiptParseResult, SessionRole } from '../types';
+import { Apartment, ExtraCharge, PaymentSplitItem, ReceiptParseResult, SessionRole } from '../types';
 import { analyzeReceiptFile } from '../lib/receiptParser';
 import {
   formatApartmentLabel,
@@ -30,6 +30,7 @@ interface UploadReceiptTabProps {
     paymentDate: string | null;
     targetMonthKey: string | null;
     extraChargeId: string | null;
+    allocations?: PaymentSplitItem[] | null;
     payerName: string;
     note: string;
     analysis: ReceiptParseResult | null;
@@ -48,7 +49,10 @@ export const UploadReceiptTab: React.FC<UploadReceiptTabProps> = ({
   onSubmitReceipt,
 }) => {
   const [apartmentId, setApartmentId] = useState<string>(defaultApartmentId || '');
-  const [extraChargeId, setExtraChargeId] = useState<string>(defaultExtraChargeId || '');
+  const [includeDues, setIncludeDues] = useState<boolean>(!defaultExtraChargeId);
+  const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>(
+    defaultExtraChargeId ? [defaultExtraChargeId] : []
+  );
   const [amount, setAmount] = useState<string>(expectedDues > 0 ? String(expectedDues) : '');
   const [paymentDate, setPaymentDate] = useState<string>(getTodayISO());
   const [payerName, setPayerName] = useState('');
@@ -75,15 +79,49 @@ export const UploadReceiptTab: React.FC<UploadReceiptTabProps> = ({
 
   useEffect(() => {
     if (defaultExtraChargeId) {
-      setExtraChargeId(defaultExtraChargeId);
+      setIncludeDues(false);
+      setSelectedExtraIds([defaultExtraChargeId]);
       const found = extraCharges.find((x) => x.id === defaultExtraChargeId);
       if (found) setAmount(String(found.amountPerApartment));
     }
   }, [defaultExtraChargeId, extraCharges]);
 
   const activeExtras = extraCharges.filter((x) => x.isActive !== false);
-  const selectedExtra = activeExtras.find((x) => x.id === extraChargeId) || null;
-  const effectiveExpected = selectedExtra ? selectedExtra.amountPerApartment : expectedDues;
+  const selectedExtrasTotal = activeExtras
+    .filter((ec) => selectedExtraIds.includes(ec.id))
+    .reduce((sum, ec) => sum + ec.amountPerApartment, 0);
+  const effectiveExpected =
+    (includeDues ? expectedDues : 0) + selectedExtrasTotal || expectedDues;
+
+  const recalcSuggested = (nextDues: boolean, nextExtraIds: string[]) => {
+    const total =
+      (nextDues ? expectedDues : 0) +
+      activeExtras
+        .filter((ec) => nextExtraIds.includes(ec.id))
+        .reduce((s, ec) => s + ec.amountPerApartment, 0);
+    if (total > 0) setAmount(String(total));
+  };
+
+  const toggleExtraSelection = (id: string) => {
+    const next = selectedExtraIds.includes(id)
+      ? selectedExtraIds.filter((x) => x !== id)
+      : [...selectedExtraIds, id];
+    if (!includeDues && next.length === 0) {
+      setIncludeDues(true);
+      setSelectedExtraIds([]);
+      recalcSuggested(true, []);
+      return;
+    }
+    setSelectedExtraIds(next);
+    recalcSuggested(includeDues, next);
+  };
+
+  const toggleDuesSelection = () => {
+    const next = !includeDues;
+    if (!next && selectedExtraIds.length === 0) return;
+    setIncludeDues(next);
+    recalcSuggested(next, selectedExtraIds);
+  };
 
   const handleFilePick = async (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
@@ -141,12 +179,47 @@ export const UploadReceiptTab: React.FC<UploadReceiptTabProps> = ({
     setSubmitting(true);
     try {
       const numAmount = amount ? Number(amount.replace(',', '.')) : null;
+      const singleExtraId = !includeDues && selectedExtraIds.length === 1 ? selectedExtraIds[0] : null;
+      const allocations: PaymentSplitItem[] = [];
+      if (includeDues && selectedExtraIds.length > 0) {
+        let remaining = numAmount && Number.isFinite(numAmount) ? numAmount : effectiveExpected;
+        const duesShare = Math.min(remaining, expectedDues);
+        if (duesShare > 0) {
+          allocations.push({ kind: 'dues', amount: duesShare, targetMonthKey: selectedMonthKey });
+          remaining = Math.max(0, remaining - duesShare);
+        }
+        for (const id of selectedExtraIds) {
+          const ec = activeExtras.find((x) => x.id === id);
+          if (!ec || remaining <= 0) continue;
+          const share = Math.min(remaining, ec.amountPerApartment);
+          if (share > 0) {
+            allocations.push({ kind: 'extra', amount: share, extraChargeId: ec.id });
+            remaining = Math.max(0, remaining - share);
+          }
+        }
+        if (remaining > 0 && allocations.length > 0) {
+          allocations[0].amount += remaining;
+        }
+      } else if (!includeDues && selectedExtraIds.length > 1) {
+        let remaining = numAmount && Number.isFinite(numAmount) ? numAmount : effectiveExpected;
+        for (const id of selectedExtraIds) {
+          const ec = activeExtras.find((x) => x.id === id);
+          if (!ec || remaining <= 0) continue;
+          const share = Math.min(remaining, ec.amountPerApartment);
+          if (share > 0) {
+            allocations.push({ kind: 'extra', amount: share, extraChargeId: ec.id });
+            remaining = Math.max(0, remaining - share);
+          }
+        }
+      }
+
       await onSubmitReceipt({
         apartmentId: apartmentId || null,
         declaredAmount: numAmount && Number.isFinite(numAmount) ? numAmount : null,
         paymentDate: paymentDate || null,
-        targetMonthKey: extraChargeId ? null : selectedMonthKey,
-        extraChargeId: extraChargeId || null,
+        targetMonthKey: singleExtraId ? null : selectedMonthKey,
+        extraChargeId: singleExtraId,
+        allocations: allocations.length > 1 ? allocations : null,
         payerName: payerName.trim(),
         note: note.trim(),
         analysis,
@@ -229,29 +302,62 @@ export const UploadReceiptTab: React.FC<UploadReceiptTabProps> = ({
             ))}
         </select>
         {activeExtras.length > 0 && (
-          <div className="pt-2">
-            <label htmlFor="upload-type" className="mb-1 block text-xs font-bold text-[#526071]">
-              Ödeme Türü
-            </label>
-            <select
-              id="upload-type"
-              value={extraChargeId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setExtraChargeId(nextId);
-                const found = activeExtras.find((x) => x.id === nextId);
-                if (found) setAmount(String(found.amountPerApartment));
-                else if (expectedDues > 0) setAmount(String(expectedDues));
-              }}
-              className="min-h-[48px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm font-bold text-[#182230]"
-            >
-              <option value="">Aylık Aidat ({formatTRY(expectedDues)})</option>
-              {activeExtras.map((ec) => (
-                <option key={ec.id} value={ec.id}>
-                  Ekstra: {ec.title} ({formatTRY(ec.amountPerApartment)})
-                </option>
-              ))}
-            </select>
+          <div className="pt-2 space-y-2">
+            <div className="text-xs font-bold text-[#526071]">
+              Neyi Ödüyorsunuz? (Birden fazla seçebilirsiniz)
+            </div>
+            <div className="space-y-2">
+              <label
+                className={`flex min-h-[48px] cursor-pointer items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm font-bold transition ${
+                  includeDues
+                    ? 'border-[#0F4C5C] bg-[#0F4C5C]/10 text-[#182230]'
+                    : 'border-[#D6D3C8] bg-[#F8F7F4] text-[#526071]'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={includeDues}
+                    onChange={toggleDuesSelection}
+                    className="h-5 w-5 accent-[#0F4C5C]"
+                  />
+                  <span>Aylık Aidat ({formatMonthLabel(selectedMonthKey)})</span>
+                </span>
+                <span className="tabular-nums text-[#0F4C5C]">{formatTRY(expectedDues)}</span>
+              </label>
+
+              {activeExtras.map((ec) => {
+                const checked = selectedExtraIds.includes(ec.id);
+                return (
+                  <label
+                    key={ec.id}
+                    className={`flex min-h-[48px] cursor-pointer items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-sm font-bold transition ${
+                      checked
+                        ? 'border-[#0F4C5C] bg-[#0F4C5C]/10 text-[#182230]'
+                        : 'border-[#D6D3C8] bg-[#F8F7F4] text-[#526071]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleExtraSelection(ec.id)}
+                        className="h-5 w-5 shrink-0 accent-[#0F4C5C]"
+                      />
+                      <span className="truncate">Ekstra: {ec.title}</span>
+                    </span>
+                    <span className="shrink-0 tabular-nums text-[#0F4C5C]">
+                      {formatTRY(ec.amountPerApartment)}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            {(includeDues ? 1 : 0) + selectedExtraIds.length > 1 && (
+              <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900">
+                Tek dekontta birleşik toplam: {formatTRY(effectiveExpected)}
+              </div>
+            )}
           </div>
         )}
       </div>

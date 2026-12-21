@@ -7,10 +7,11 @@ import {
   MediaBlob,
   MonthlyPeriod,
   Payment,
+  PaymentSplitItem,
   PendingReceipt,
   SiteSettings,
 } from '../types';
-import { createId, toInitials } from '../lib/turkish';
+import { createId, getCurrentMonthKey, toInitials } from '../lib/turkish';
 import { clearAllBlobs, deleteBlob, getBlob, saveBlob } from './blobStore';
 import { buildSeedData, DEMO_ADMIN_PASSWORD, DEMO_SITE_PIN } from './seedData';
 
@@ -22,6 +23,7 @@ export interface SubmitReceiptPayload {
   paymentDate: string | null;
   targetMonthKey?: string | null;
   extraChargeId?: string | null;
+  allocations?: PaymentSplitItem[] | null;
   payerName?: string;
   note?: string;
   analysis?: PendingReceipt['analysis'];
@@ -67,6 +69,54 @@ function loadRawState(): AppState {
 
 function saveRawState(state: AppState): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+export function ensureTemplatesForMonth(state: AppState, monthKey: string): boolean {
+  if (!/^\d{4}-\d{2}$/.test(monthKey)) return false;
+  const activeTemplates = (state.expenseTemplates || []).filter((t) => t.isActive !== false);
+  if (activeTemplates.length === 0) return false;
+
+  const existingPeriod = state.periods.find((p) => p.monthKey === monthKey);
+  if (existingPeriod?.templatesApplied) return false;
+
+  let changed = false;
+  for (const tpl of activeTemplates) {
+    const already = state.expenses.some(
+      (e) =>
+        e.monthKey === monthKey &&
+        (e.templateId === tpl.id || e.title.toLowerCase() === tpl.title.toLowerCase())
+    );
+    if (already) continue;
+    const day = String(Math.min(28, Math.max(1, tpl.dueDayOfMonth || 15))).padStart(2, '0');
+    state.expenses.push({
+      id: createId('exp'),
+      monthKey,
+      title: tpl.title,
+      category: tpl.category,
+      amount: tpl.defaultAmount,
+      dueDate: `${monthKey}-${day}`,
+      isPaid: false,
+      paidDate: null,
+      templateId: tpl.id,
+      invoiceBlobId: null,
+      note: '',
+      createdAt: new Date().toISOString(),
+    });
+    changed = true;
+  }
+
+  if (existingPeriod) {
+    existingPeriod.templatesApplied = true;
+  } else {
+    state.periods.push({
+      monthKey,
+      duesAmount: state.settings.defaultDuesAmount || 0,
+      notes: '',
+      templatesApplied: true,
+    });
+    state.periods.sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+  }
+  return changed || !existingPeriod?.templatesApplied;
 }
 
 function maskStateForResident(full: AppState): AppState {
@@ -134,6 +184,9 @@ export class LocalDemoRepository implements SiteRepository {
     if (pin.trim() !== expected) {
       throw new Error('Site kodu (PIN) hatalı. Lütfen tekrar deneyin.');
     }
+    if (ensureTemplatesForMonth(state, getCurrentMonthKey())) {
+      saveRawState(state);
+    }
     return maskStateForResident(state);
   }
 
@@ -173,6 +226,7 @@ export class LocalDemoRepository implements SiteRepository {
       paymentDate: payload.paymentDate,
       targetMonthKey: payload.targetMonthKey || null,
       extraChargeId: payload.extraChargeId || null,
+      allocations: payload.allocations || null,
       payerName: payload.payerName,
       note: payload.note,
       receiptBlobId: blobId,
@@ -190,6 +244,9 @@ export class LocalDemoRepository implements SiteRepository {
     const expected = state.settings.adminPassword || DEMO_ADMIN_PASSWORD;
     if (password !== expected) {
       throw new Error('Yönetici şifresi hatalı. Lütfen tekrar deneyin.');
+    }
+    if (ensureTemplatesForMonth(state, getCurrentMonthKey())) {
+      saveRawState(state);
     }
     return structuredClone(state);
   }
@@ -316,22 +373,47 @@ export class LocalDemoRepository implements SiteRepository {
         if (rec) {
           rec.status = 'approved';
           rec.reviewedAt = new Date().toISOString();
-          state.payments.push({
-            id: createId('pay'),
-            apartmentId: String(payload.apartmentId || rec.apartmentId || ''),
-            amount: Number(payload.amount || rec.declaredAmount || 0),
-            paymentDate: String(payload.paymentDate || rec.paymentDate || new Date().toISOString().slice(0, 10)),
-            method: 'havale',
-            targetMonthKey: (payload.targetMonthKey as string | null) ?? rec.targetMonthKey ?? null,
-            extraChargeId:
-              payload.extraChargeId !== undefined
-                ? ((payload.extraChargeId as string | null) || null)
-                : rec.extraChargeId || null,
-            payerName: String(payload.payerName || rec.payerName || ''),
-            note: String(payload.note ?? rec.note ?? 'Dekont onaylandı'),
-            receiptBlobId: rec.receiptBlobId || null,
-            createdAt: new Date().toISOString(),
-          });
+          const splits = Array.isArray(payload.splits)
+            ? (payload.splits as PaymentSplitItem[]).filter((s) => Number(s.amount) > 0)
+            : [];
+          if (splits.length > 0) {
+            for (const sp of splits) {
+              state.payments.push({
+                id: createId('pay'),
+                apartmentId: String(payload.apartmentId || rec.apartmentId || ''),
+                amount: Number(sp.amount),
+                paymentDate: String(
+                  payload.paymentDate || rec.paymentDate || new Date().toISOString().slice(0, 10)
+                ),
+                method: 'havale',
+                targetMonthKey: sp.kind === 'extra' ? null : sp.targetMonthKey ?? null,
+                extraChargeId: sp.kind === 'extra' ? sp.extraChargeId || null : null,
+                payerName: String(payload.payerName || rec.payerName || ''),
+                note: String(payload.note ?? rec.note ?? 'Dekont onaylandı'),
+                receiptBlobId: rec.receiptBlobId || null,
+                createdAt: new Date().toISOString(),
+              });
+            }
+          } else {
+            state.payments.push({
+              id: createId('pay'),
+              apartmentId: String(payload.apartmentId || rec.apartmentId || ''),
+              amount: Number(payload.amount || rec.declaredAmount || 0),
+              paymentDate: String(
+                payload.paymentDate || rec.paymentDate || new Date().toISOString().slice(0, 10)
+              ),
+              method: 'havale',
+              targetMonthKey: (payload.targetMonthKey as string | null) ?? rec.targetMonthKey ?? null,
+              extraChargeId:
+                payload.extraChargeId !== undefined
+                  ? ((payload.extraChargeId as string | null) || null)
+                  : rec.extraChargeId || null,
+              payerName: String(payload.payerName || rec.payerName || ''),
+              note: String(payload.note ?? rec.note ?? 'Dekont onaylandı'),
+              receiptBlobId: rec.receiptBlobId || null,
+              createdAt: new Date().toISOString(),
+            });
+          }
         }
         break;
       }
@@ -400,11 +482,46 @@ export class LocalDemoRepository implements SiteRepository {
         const idx = state.expenseTemplates.findIndex((x) => x.id === normalized.id);
         if (idx >= 0) state.expenseTemplates[idx] = normalized;
         else state.expenseTemplates.push(normalized);
+
+        const applyMonth = typeof payload.applyToMonthKey === 'string' ? payload.applyToMonthKey : '';
+        if (/^\d{4}-\d{2}$/.test(applyMonth) && normalized.isActive) {
+          const exists = state.expenses.some(
+            (e) =>
+              e.monthKey === applyMonth &&
+              (e.templateId === normalized.id ||
+                e.title.toLowerCase() === normalized.title.toLowerCase())
+          );
+          if (!exists) {
+            const day = String(Math.min(28, Math.max(1, normalized.dueDayOfMonth || 15))).padStart(
+              2,
+              '0'
+            );
+            state.expenses.push({
+              id: createId('exp'),
+              monthKey: applyMonth,
+              title: normalized.title,
+              category: normalized.category,
+              amount: normalized.defaultAmount,
+              dueDate: `${applyMonth}-${day}`,
+              isPaid: false,
+              paidDate: null,
+              templateId: normalized.id,
+              invoiceBlobId: null,
+              note: '',
+              createdAt: new Date().toISOString(),
+            });
+          }
+        }
         break;
       }
       case 'delete_expense_template': {
         const id = String(payload.templateId || '');
         state.expenseTemplates = state.expenseTemplates.filter((x) => x.id !== id);
+        break;
+      }
+      case 'ensure_month_templates': {
+        const monthKey = String(payload.monthKey || '');
+        ensureTemplatesForMonth(state, monthKey);
         break;
       }
       case 'copy_templates_to_month': {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, SessionRole } from './types';
 import { dataService, isSupabaseConfigured } from './services/dataService';
 import { calculateDuesState } from './lib/duesCalculator';
@@ -133,6 +133,22 @@ export function App() {
       mounted = false;
     };
   }, []);
+
+  const ensuredMonthsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (role !== 'admin' || !activeAdminPass || !state) return;
+    if (activeTab !== 'expenses') return;
+    const hasActiveTemplates = (state.expenseTemplates || []).some((t) => t.isActive !== false);
+    if (!hasActiveTemplates) return;
+    const period = state.periods.find((p) => p.monthKey === selectedMonthKey);
+    if (period?.templatesApplied || ensuredMonthsRef.current.has(selectedMonthKey)) return;
+    ensuredMonthsRef.current.add(selectedMonthKey);
+    void dataService
+      .adminMutate(activeAdminPass, 'ensure_month_templates', { monthKey: selectedMonthKey })
+      .then((updated) => setState(updated))
+      .catch(() => {});
+  }, [role, activeAdminPass, activeTab, selectedMonthKey, state]);
 
   const calc = useMemo(() => {
     if (!state) return null;
@@ -342,6 +358,13 @@ export function App() {
             onAddPayment={(payment) =>
               runAdminAction('add_payment', { payment }, 'Ödeme kaydedildi.')
             }
+            onBulkAddPayments={(payments) =>
+              runAdminAction(
+                'bulk_add_payments',
+                { payments },
+                `${payments.length} ödeme kalemi kaydedildi.`
+              )
+            }
             onDeletePayment={(paymentId) =>
               runAdminAction('delete_payment', { paymentId }, 'Ödeme kaydı silindi.')
             }
@@ -366,21 +389,34 @@ export function App() {
             onTogglePaid={(expenseId) =>
               runAdminAction('toggle_expense_paid', { expenseId }, 'Gider durumu güncellendi.')
             }
-            onSaveExpense={(expense, blob) =>
-              runAdminAction('upsert_expense', { expense, blob }, 'Gider kaydedildi.')
-            }
+            onSaveExpense={async (expense, blob, alsoCreateTemplate) => {
+              await runAdminAction('upsert_expense', { expense, blob }, 'Gider kaydedildi.');
+              if (alsoCreateTemplate && activeAdminPass) {
+                const day = Math.min(28, Math.max(1, Number(expense.dueDate.slice(8, 10)) || 15));
+                await runAdminAction(
+                  'upsert_expense_template',
+                  {
+                    template: {
+                      title: expense.title,
+                      category: expense.category,
+                      defaultAmount: expense.amount,
+                      dueDayOfMonth: day,
+                      isActive: true,
+                    },
+                  },
+                  'Sabit gider şablonu olarak da eklendi (her ay otomatik yenilenir).'
+                );
+              }
+            }}
             onDeleteExpense={(expenseId) =>
               runAdminAction('delete_expense', { expenseId }, 'Gider silindi.')
             }
-            onCopyTemplates={(monthKey) =>
+            onSaveTemplate={(template, applyToMonthKey) =>
               runAdminAction(
-                'copy_templates_to_month',
-                { monthKey },
-                'Sabit giderler bu aya aktarıldı.'
+                'upsert_expense_template',
+                { template, applyToMonthKey },
+                template.id ? 'Şablon güncellendi.' : 'Sabit gider şablonu eklendi.'
               )
-            }
-            onSaveTemplate={(template) =>
-              runAdminAction('upsert_expense_template', { template }, 'Şablon eklendi.')
             }
             onDeleteTemplate={(templateId) =>
               runAdminAction('delete_expense_template', { templateId }, 'Şablon silindi.')

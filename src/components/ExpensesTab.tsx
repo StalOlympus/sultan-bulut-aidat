@@ -14,11 +14,11 @@ import {
   AlertCircle,
   FileImage,
   Plus,
-  CopyPlus,
   Trash2,
   Pencil,
   X,
   Upload,
+  Repeat,
 } from 'lucide-react';
 import {
   CalculatedDuesState,
@@ -40,12 +40,27 @@ interface ExpensesTabProps {
   onViewInvoice: (blobId: string, title: string) => void;
   onTogglePaid: (expenseId: string) => Promise<void>;
   onSaveExpense: (
-    expense: Partial<Expense> & { monthKey: string; title: string; category: ExpenseCategory; amount: number; dueDate: string; isPaid: boolean },
-    blob?: { dataUrl: string; mimeType: string; fileName: string } | null
+    expense: Partial<Expense> & {
+      monthKey: string;
+      title: string;
+      category: ExpenseCategory;
+      amount: number;
+      dueDate: string;
+      isPaid: boolean;
+    },
+    blob?: { dataUrl: string; mimeType: string; fileName: string } | null,
+    alsoCreateTemplate?: boolean
   ) => Promise<void>;
   onDeleteExpense: (expenseId: string) => Promise<void>;
-  onCopyTemplates: (monthKey: string) => Promise<void>;
-  onSaveTemplate: (tpl: Partial<ExpenseTemplate> & { title: string; category: ExpenseCategory; defaultAmount: number; dueDayOfMonth: number }) => Promise<void>;
+  onSaveTemplate: (
+    tpl: Partial<ExpenseTemplate> & {
+      title: string;
+      category: ExpenseCategory;
+      defaultAmount: number;
+      dueDayOfMonth: number;
+    },
+    applyToMonthKey?: string
+  ) => Promise<void>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
 }
 
@@ -83,7 +98,6 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
   onTogglePaid,
   onSaveExpense,
   onDeleteExpense,
-  onCopyTemplates,
   onSaveTemplate,
   onDeleteTemplate,
 }) => {
@@ -97,11 +111,13 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
   const [amount, setAmount] = useState('');
   const [dueDate, setDueDate] = useState(getTodayISO());
   const [isPaid, setIsPaid] = useState(false);
+  const [isRecurring, setIsRecurring] = useState(false);
   const [note, setNote] = useState('');
   const [blob, setBlob] = useState<{ dataUrl: string; mimeType: string; fileName: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Şablon form state
+  // Şablon form state (hem ekleme hem düzenleme)
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
   const [tplTitle, setTplTitle] = useState('');
   const [tplCategory, setTplCategory] = useState<ExpenseCategory>('elektrik');
   const [tplAmount, setTplAmount] = useState('');
@@ -125,6 +141,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
     setAmount('');
     setDueDate(`${calc.selectedMonthKey}-15`);
     setIsPaid(false);
+    setIsRecurring(false);
     setNote('');
     setBlob(null);
     setFormOpen(true);
@@ -137,6 +154,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
     setAmount(String(e.amount));
     setDueDate(e.dueDate);
     setIsPaid(e.isPaid);
+    setIsRecurring(false);
     setNote(e.note || '');
     setBlob(null);
     setFormOpen(true);
@@ -178,7 +196,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
           note: note.trim(),
           createdAt: editing?.createdAt,
         },
-        blob
+        blob,
+        !editing && isRecurring
       );
       setFormOpen(false);
     } finally {
@@ -186,19 +205,38 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
     }
   };
 
-  const handleAddTemplate = async (ev: React.FormEvent) => {
+  const resetTplForm = () => {
+    setEditingTplId(null);
+    setTplTitle('');
+    setTplCategory('elektrik');
+    setTplAmount('');
+    setTplDay('15');
+  };
+
+  const startEditTpl = (t: ExpenseTemplate) => {
+    setEditingTplId(t.id);
+    setTplTitle(t.title);
+    setTplCategory(t.category);
+    setTplAmount(String(t.defaultAmount));
+    setTplDay(String(t.dueDayOfMonth));
+  };
+
+  const handleSaveTemplate = async (ev: React.FormEvent) => {
     ev.preventDefault();
     const amt = Number(tplAmount.replace(',', '.'));
     if (!tplTitle.trim() || !Number.isFinite(amt) || amt <= 0) return;
-    await onSaveTemplate({
-      title: tplTitle.trim(),
-      category: tplCategory,
-      defaultAmount: amt,
-      dueDayOfMonth: Math.min(28, Math.max(1, Number(tplDay) || 15)),
-      isActive: true,
-    });
-    setTplTitle('');
-    setTplAmount('');
+    await onSaveTemplate(
+      {
+        id: editingTplId || undefined,
+        title: tplTitle.trim(),
+        category: tplCategory,
+        defaultAmount: amt,
+        dueDayOfMonth: Math.min(28, Math.max(1, Number(tplDay) || 15)),
+        isActive: true,
+      },
+      editingTplId ? undefined : calc.selectedMonthKey
+    );
+    resetTplForm();
   };
 
   return (
@@ -218,7 +256,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
             {formatMonthLabel(calc.selectedMonthKey)} Giderleri
           </div>
           <div className="text-xs font-medium text-[#526071]">
-            Ödenen ve ödenmemiş fatura / masraf listesi
+            Sabit giderler her ay otomatik yenilenir; gerekirse tutarı düzenleyebilirsiniz.
           </div>
         </div>
         <button
@@ -266,17 +304,13 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => void onCopyTemplates(calc.selectedMonthKey)}
-            className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl border border-[#0F4C5C] bg-white px-3.5 text-xs font-bold text-[#0F4C5C] hover:bg-[#0F4C5C]/5"
+            onClick={() => {
+              resetTplForm();
+              setTplOpen(true);
+            }}
+            className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl border border-[#E2DFD7] bg-white px-4 text-xs font-extrabold text-[#182230] hover:bg-[#F8F7F4]"
           >
-            <CopyPlus className="h-4 w-4" />
-            <span>Sabitleri Aktar</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTplOpen(true)}
-            className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl border border-[#E2DFD7] bg-white px-3.5 text-xs font-bold text-[#182230] hover:bg-[#F8F7F4]"
-          >
+            <Repeat className="h-4 w-4 text-[#0F4C5C]" />
             <span>Sabit Şablonlar ({templates.length})</span>
           </button>
         </div>
@@ -306,7 +340,15 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
                     <CategoryIcon category={exp.category} />
                   </div>
                   <div className="min-w-0">
-                    <h3 className="text-base font-extrabold text-[#182230]">{exp.title}</h3>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h3 className="text-base font-extrabold text-[#182230]">{exp.title}</h3>
+                      {exp.templateId && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#0F4C5C]/10 px-2 py-0.5 text-[10px] font-bold text-[#0F4C5C]">
+                          <Repeat className="h-2.5 w-2.5" />
+                          Sabit
+                        </span>
+                      )}
+                    </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[#526071]">
                       <span>{catLabels.get(exp.category) || exp.category}</span>
                       <span>•</span>
@@ -488,6 +530,20 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
               </label>
             </div>
 
+            {!editing && (
+              <label className="flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border border-[#0F4C5C]/30 bg-[#0F4C5C]/5 px-3.5 py-2">
+                <input
+                  type="checkbox"
+                  checked={isRecurring}
+                  onChange={(e) => setIsRecurring(e.target.checked)}
+                  className="h-5 w-5 accent-[#0F4C5C]"
+                />
+                <span className="text-xs font-bold text-[#182230]">
+                  Her ay otomatik tekrarlansın (Sabit Gider olarak kaydet)
+                </span>
+              </label>
+            )}
+
             <div>
               <label className="mb-1 block text-xs font-bold text-[#526071]">Not (İsteğe Bağlı)</label>
               <input
@@ -540,7 +596,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
               <div>
                 <h3 className="text-lg font-extrabold text-[#182230]">Sabit Gider Şablonları</h3>
                 <p className="text-xs text-[#526071]">
-                  Her ay tekrar eden giderleri buradan yönetin.
+                  Buradaki giderler her ay otomatik oluşur; tutarları aydan aya düzenleyebilirsiniz.
                 </p>
               </div>
               <button
@@ -553,34 +609,68 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
             </div>
 
             <div className="space-y-2">
-              {templates.map((t) => (
-                <div
-                  key={t.id}
-                  className="flex items-center justify-between rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] px-3 py-2.5 text-sm"
-                >
-                  <div>
-                    <div className="font-bold text-[#182230]">{t.title}</div>
-                    <div className="text-xs text-[#526071] tabular-nums">
-                      {formatTRY(t.defaultAmount)} • Her ayın {t.dueDayOfMonth}. günü
+              {templates.length === 0 ? (
+                <p className="rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] p-4 text-center text-xs text-[#526071]">
+                  Henüz sabit gider şablonu yok. Aşağıdan ekleyebilirsiniz.
+                </p>
+              ) : (
+                templates.map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#E2DFD7] bg-[#F8F7F4] px-3 py-2.5 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-bold text-[#182230]">{t.title}</div>
+                      <div className="text-xs text-[#526071] tabular-nums">
+                        {formatTRY(t.defaultAmount)} • Her ayın {t.dueDayOfMonth}. günü
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => startEditTpl(t)}
+                        className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#E2DFD7] bg-white text-[#182230]"
+                        aria-label="Şablonu düzenle"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`"${t.title}" şablonunu silmek istiyor musunuz?`)) {
+                            void onDeleteTemplate(t.id);
+                          }
+                        }}
+                        className="flex h-10 w-10 items-center justify-center rounded-xl bg-red-50 text-[#B91C1C]"
+                        aria-label="Şablonu sil"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void onDeleteTemplate(t.id)}
-                    className="flex h-10 w-10 items-center justify-center rounded-xl bg-red-50 text-[#B91C1C]"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              ))}
+                ))
+              )}
             </div>
 
-            <form onSubmit={handleAddTemplate} className="space-y-2.5 border-t border-[#E2DFD7] pt-3">
-              <h4 className="text-sm font-extrabold text-[#182230]">Yeni Şablon Ekle</h4>
+            <form onSubmit={handleSaveTemplate} className="space-y-2.5 border-t border-[#E2DFD7] pt-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-extrabold text-[#182230]">
+                  {editingTplId ? 'Şablonu Düzenle' : 'Yeni Sabit Gider Şablonu'}
+                </h4>
+                {editingTplId && (
+                  <button
+                    type="button"
+                    onClick={resetTplForm}
+                    className="text-xs font-bold text-[#526071] underline"
+                  >
+                    Vazgeç
+                  </button>
+                )}
+              </div>
               <input
                 type="text"
                 required
-                placeholder="Örn: Doğalgaz Faturası"
+                placeholder="Örn: Doğalgaz / Elektrik / Temizlik"
                 value={tplTitle}
                 onChange={(e) => setTplTitle(e.target.value)}
                 className="min-h-[46px] w-full rounded-xl border border-[#D6D3C8] bg-[#F8F7F4] px-3 text-sm"
@@ -620,7 +710,7 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
                 type="submit"
                 className="min-h-[48px] w-full rounded-xl bg-[#0F4C5C] text-sm font-bold text-white"
               >
-                Şablon Ekle
+                {editingTplId ? 'Şablonu Güncelle' : 'Şablon Ekle ve Bu Aya Uygula'}
               </button>
             </form>
           </div>

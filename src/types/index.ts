@@ -43,6 +43,14 @@ export interface MonthlyPeriod {
   monthKey: string; // 'YYYY-MM'
   duesAmount: number;
   notes?: string;
+  templatesApplied?: boolean;
+}
+
+export interface PaymentSplitItem {
+  kind: 'dues' | 'extra';
+  amount: number;
+  targetMonthKey?: string | null;
+  extraChargeId?: string | null;
 }
 
 export interface ExtraCharge {
@@ -88,6 +96,7 @@ export interface PendingReceipt {
   paymentDate: string | null;
   targetMonthKey?: string | null;
   extraChargeId?: string | null;
+  allocations?: PaymentSplitItem[] | null;
   payerName?: string;
   note?: string;
   receiptBlobId?: string | null;
