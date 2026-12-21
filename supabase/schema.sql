@@ -67,7 +67,6 @@ CREATE TABLE IF NOT EXISTS public.payments (
   method TEXT NOT NULL CHECK (method IN ('havale', 'nakit', 'ekstre')),
   target_month_key TEXT,
   extra_charge_id TEXT,
-  allocations JSONB,
   payer_name TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   receipt_blob_id TEXT,
